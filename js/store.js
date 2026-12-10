@@ -314,5 +314,7 @@ class FirebaseStore extends Store {
 
 /** Fabrique : choisit le bon mode selon la configuration. */
 function createStore() {
-  return ENGAGE_CONFIG.FIREBASE_CONFIG ? new FirebaseStore() : new LocalStore();
+  // Ajouter ?demo=1 à l'adresse pour essayer l'appli sans toucher à la vraie base
+  const demo = new URLSearchParams(location.search).has("demo");
+  return ENGAGE_CONFIG.FIREBASE_CONFIG && !demo ? new FirebaseStore() : new LocalStore();
 }
