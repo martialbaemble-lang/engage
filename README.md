@@ -45,7 +45,7 @@ Si le classeur contient plusieurs feuilles au bon modèle, l'application demande
 
 ## Installer sur un téléphone Android
 
-Ouvrir l'adresse de l'application dans **Chrome**, puis menu **⋮ > Ajouter à l'écran d'accueil** (ou **Installer l'application**). L'icône *Engagé* apparaît comme une vraie appli.
+Ouvrir **https://engage-4a66c.web.app** dans **Chrome**, puis menu **⋮ > Ajouter à l'écran d'accueil** (ou **Installer l'application**). L'icône *Engagé* apparaît comme une vraie appli.
 
 ## Sécurité
 
