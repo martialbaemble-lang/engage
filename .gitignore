@@ -1,0 +1,7 @@
+node_modules/
+*.log
+.DS_Store
+# Jamais de données clients dans le dépôt
+*.xlsx
+*.xls
+*.csv

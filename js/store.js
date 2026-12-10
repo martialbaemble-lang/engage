@@ -1,0 +1,318 @@
+/* =========================================================
+   Engagé — couche de données (programmation orientée objet)
+   ---------------------------------------------------------
+   Store        : classe de base (interface commune + événements)
+   LocalStore   : mode démo, tout reste dans ce navigateur
+   FirebaseStore: mode partagé, base Firestore en temps réel
+   L'interface utilisateur ne parle qu'à « Store » : elle ne sait
+   pas quel mode est utilisé (polymorphisme).
+   ========================================================= */
+
+/** Format compact d'un client dans l'instantané des impayés. */
+const ClientCodec = {
+  toRow: (c) => [c.s, c.n, c.m, c.p, c.a, c.f, c.d, c.z, c.g, c.mo],
+  fromRow: (r) => ({ s: r[0], n: r[1], m: r[2], p: r[3], a: r[4], f: r[5], d: r[6], z: r[7], g: r[8], mo: r[9] })
+};
+
+const DEFAULT_CONFIG = {
+  agence: "l'agence ENEO d'Eseka",
+  templates: {
+    confirmation:
+      "Bonjour {nom}, merci pour votre passage à {agence}. Vous vous êtes engagé(e) à régler {montant} le {date} (contrat {contrat}).{echeancier} Sans règlement à cette date, la coupure de votre électricité interviendra dans les heures qui suivent. Merci de votre compréhension.",
+    rappel:
+      "Bonjour {nom}, petit rappel : votre engagement de {montant} arrive à échéance le {date} (contrat {contrat}). Merci de passer régler à {agence} pour éviter la coupure.",
+    jourj:
+      "Bonjour {nom}, c'est aujourd'hui ({date}) la date de votre engagement de {montant} (contrat {contrat}). Sans règlement aujourd'hui, la coupure interviendra dans les heures qui suivent.",
+    retard:
+      "Bonjour {nom}, votre engagement de {montant} du {date} (contrat {contrat}) n'a pas été honoré. Votre dossier est transmis pour coupure. Régularisez au plus vite à {agence}."
+  }
+};
+
+class Store {
+  constructor() {
+    this.user = null;          // { uid, code, nom, role }
+    this.clients = [];         // instantané des impayés (liste de clients)
+    this.clientsMeta = null;   // { count, importedAt, importedBy, fileName }
+    this.engagements = [];     // tous les engagements
+    this.config = structuredClone(DEFAULT_CONFIG);
+    this._listeners = {};
+  }
+  get mode() { return "abstract"; }
+  get isAdmin() { return !!this.user && this.user.role === "admin"; }
+
+  on(evt, cb) { (this._listeners[evt] ||= []).push(cb); }
+  emit(evt, data) { (this._listeners[evt] || []).forEach((cb) => cb(data)); }
+
+  /** Index des clients par numéro de contrat (SERVICE_NO). */
+  clientMap() {
+    if (this._mapFor !== this.clients) {
+      this._map = new Map(this.clients.map((c) => [c.s, c]));
+      this._mapFor = this.clients;
+    }
+    return this._map;
+  }
+  mergeConfig(cfg) {
+    this.config = { ...DEFAULT_CONFIG, ...(cfg || {}), templates: { ...DEFAULT_CONFIG.templates, ...((cfg || {}).templates || {}) } };
+  }
+  // Méthodes à redéfinir dans les classes filles
+  async init() {}
+  async restoreSession() { return null; }
+  async login() { throw new Error("non implémenté"); }
+  async logout() {}
+}
+
+/* ---------------------------------------------------------
+   Mode démo : localStorage
+   --------------------------------------------------------- */
+class LocalStore extends Store {
+  get mode() { return "demo"; }
+  _get(k, def) { try { return JSON.parse(localStorage.getItem("engage_" + k)) ?? def; } catch { return def; } }
+  _set(k, v) { localStorage.setItem("engage_" + k, JSON.stringify(v)); }
+
+  async init() {
+    this._loadAll();
+    // Synchronisation entre onglets ouverts sur le même appareil
+    window.addEventListener("storage", (e) => {
+      if (!e.key || !e.key.startsWith("engage_")) return;
+      this._loadAll();
+      this.emit("engagements"); this.emit("clients"); this.emit("config");
+    });
+  }
+  _loadAll() {
+    this.clients = this._get("clients", []).map(ClientCodec.fromRow);
+    this.clientsMeta = this._get("clientsMeta", null);
+    this.engagements = this._get("engagements", []);
+    this.mergeConfig(this._get("config", null));
+  }
+  _agents() { return this._get("agents", []); }
+
+  async hasAdmin() { return this._agents().some((a) => a.role === "admin"); }
+  async setupAdmin(nom, pin) {
+    const a = { uid: U.uid(), code: ENGAGE_CONFIG.ADMIN_CODE, nom, role: "admin", actif: true, pin: U.hash(pin) };
+    this._set("agents", [a]);
+    return this.login(a.code, pin);
+  }
+  async restoreSession() {
+    const s = this._get("session", null);
+    const a = s && this._agents().find((x) => x.uid === s && x.actif);
+    this.user = a ? { uid: a.uid, code: a.code, nom: a.nom, role: a.role } : null;
+    return this.user;
+  }
+  async login(code, pin) {
+    const agents = this._agents();
+    if (!agents.length) { const e = new Error("Aucun compte"); e.code = "NO_ACCOUNT"; throw e; }
+    const a = agents.find((x) => x.code === code);
+    if (!a || a.pin !== U.hash(pin)) throw new Error("Code agent ou PIN incorrect.");
+    if (!a.actif) throw new Error("Ce compte est désactivé.");
+    this._set("session", a.uid);
+    this.user = { uid: a.uid, code: a.code, nom: a.nom, role: a.role };
+    return this.user;
+  }
+  async logout() { localStorage.removeItem("engage_session"); this.user = null; }
+
+  async saveSnapshot(clients, meta) {
+    this._set("clients", clients.map(ClientCodec.toRow));
+    this._set("clientsMeta", meta);
+    this.clients = clients; this.clientsMeta = meta;
+    this.emit("clients");
+  }
+  async saveEngagement(e) {
+    const list = this._get("engagements", []);
+    const i = list.findIndex((x) => x.id === e.id);
+    if (i >= 0) list[i] = e; else list.push(e);
+    this._set("engagements", list);
+    this.engagements = list;
+    this.emit("engagements");
+  }
+  async saveEngagements(arr) {
+    const list = this._get("engagements", []);
+    const idx = new Map(list.map((x, i) => [x.id, i]));
+    arr.forEach((e) => (idx.has(e.id) ? (list[idx.get(e.id)] = e) : list.push(e)));
+    this._set("engagements", list);
+    this.engagements = list;
+    this.emit("engagements");
+  }
+  async addRelance(id, r) {
+    const e = this.engagements.find((x) => x.id === id);
+    if (!e) return;
+    e.relances = [...(e.relances || []), r];
+    await this.saveEngagement(e);
+  }
+  async listAgents() { return this._agents().map(({ pin, ...a }) => a); }
+  async createAgent(code, nom, pin) {
+    const agents = this._agents();
+    if (agents.some((a) => a.code === code)) throw new Error("Ce code agent existe déjà.");
+    agents.push({ uid: U.uid(), code, nom, role: "agent", actif: true, pin: U.hash(pin) });
+    this._set("agents", agents);
+  }
+  async setAgentActive(uid, actif) {
+    const agents = this._agents();
+    const a = agents.find((x) => x.uid === uid);
+    if (a && a.role !== "admin") { a.actif = actif; this._set("agents", agents); }
+  }
+  async changeMyPin(oldPin, newPin) {
+    const agents = this._agents();
+    const a = agents.find((x) => x.uid === this.user.uid);
+    if (!a || a.pin !== U.hash(oldPin)) throw new Error("Ancien PIN incorrect.");
+    a.pin = U.hash(newPin); this._set("agents", agents);
+  }
+  async saveConfig(cfg) { this._set("config", cfg); this.mergeConfig(cfg); this.emit("config"); }
+  async addImport(log) { const l = this._get("imports", []); l.unshift(log); this._set("imports", l.slice(0, 60)); }
+  async listImports() { return this._get("imports", []); }
+  async resetDemo() {
+    Object.keys(localStorage).filter((k) => k.startsWith("engage_")).forEach((k) => localStorage.removeItem(k));
+  }
+}
+
+/* ---------------------------------------------------------
+   Mode partagé : Firebase (Auth + Firestore, temps réel)
+   --------------------------------------------------------- */
+class FirebaseStore extends Store {
+  get mode() { return "firebase"; }
+  static SDK = "https://www.gstatic.com/firebasejs/10.12.2/";
+  static PART_SIZE = 2500; // clients par document (limite Firestore : 1 Mo par document)
+
+  email(code) { return "a" + code + ENGAGE_CONFIG.AUTH_SUFFIX; }
+  secret(pin) { return "pin-" + pin + "-engage"; } // Firebase exige au moins 6 caractères
+
+  async init() {
+    for (const f of ["firebase-app-compat.js", "firebase-auth-compat.js", "firebase-firestore-compat.js"])
+      await U.loadScript(FirebaseStore.SDK + f);
+    this.app = firebase.initializeApp(ENGAGE_CONFIG.FIREBASE_CONFIG);
+    this.auth = firebase.auth();
+    this.db = firebase.firestore();
+    try { await this.db.enablePersistence({ synchronizeTabs: true }); } catch (e) { /* déjà active ou navigateur non compatible */ }
+  }
+
+  async restoreSession() {
+    const fbUser = await new Promise((ok) => { const off = this.auth.onAuthStateChanged((u) => { off(); ok(u); }); });
+    if (!fbUser) return null;
+    try { return await this._loadProfile(fbUser); } catch { await this.auth.signOut(); return null; }
+  }
+  async _loadProfile(fbUser) {
+    const snap = await this.db.collection("agents").doc(fbUser.uid).get();
+    if (!snap.exists) throw new Error("Compte inconnu. Demandez à l'administrateur de vous créer un accès.");
+    const a = snap.data();
+    if (!a.actif) throw new Error("Ce compte est désactivé.");
+    this.user = { uid: fbUser.uid, code: a.code, nom: a.nom, role: a.role };
+    this._subscribe();
+    return this.user;
+  }
+  async login(code, pin) {
+    try {
+      const cred = await this.auth.signInWithEmailAndPassword(this.email(code), this.secret(pin));
+      return await this._loadProfile(cred.user);
+    } catch (e) {
+      const c = e.code || "";
+      if (code === ENGAGE_CONFIG.ADMIN_CODE && (c === "auth/user-not-found" || c === "auth/invalid-credential" || c === "auth/invalid-login-credentials")) {
+        // Peut-être la toute première utilisation : on vérifiera à la création
+        const err = new Error("Code agent ou PIN incorrect."); err.code = "MAYBE_SETUP"; throw err;
+      }
+      if (c.startsWith("auth/too-many")) throw new Error("Trop d'essais. Patientez quelques minutes.");
+      if (c.startsWith("auth/network")) throw new Error("Pas de connexion internet pour la première connexion.");
+      if (c.startsWith("auth/")) throw new Error("Code agent ou PIN incorrect.");
+      throw e;
+    }
+  }
+  async setupAdmin(nom, pin) {
+    let cred;
+    try {
+      cred = await this.auth.createUserWithEmailAndPassword(this.email(ENGAGE_CONFIG.ADMIN_CODE), this.secret(pin));
+    } catch (e) {
+      if (e.code === "auth/email-already-in-use") throw new Error("L'administrateur existe déjà : vérifiez votre PIN.");
+      throw e;
+    }
+    await this.db.collection("agents").doc(cred.user.uid).set({ code: ENGAGE_CONFIG.ADMIN_CODE, nom, role: "admin", actif: true, creeLe: new Date().toISOString() });
+    return this._loadProfile(cred.user);
+  }
+  async logout() {
+    (this._unsubs || []).forEach((f) => f()); this._unsubs = [];
+    await this.auth.signOut(); this.user = null;
+  }
+
+  /** Écoute en temps réel : engagements, instantané des impayés, configuration. */
+  _subscribe() {
+    (this._unsubs || []).forEach((f) => f());
+    this._unsubs = [
+      this.db.collection("engagements").onSnapshot((qs) => {
+        this.engagements = qs.docs.map((d) => ({ ...d.data(), id: d.id }));
+        this.emit("engagements");
+      }, (err) => this.emit("error", err)),
+      this.db.collection("snapshot").doc("meta").onSnapshot(async (ds) => {
+        const meta = ds.exists ? ds.data() : null;
+        if (!meta) { this.clients = []; this.clientsMeta = null; this.emit("clients"); return; }
+        if (this.clientsMeta && this.clientsMeta.version === meta.version && this.clients.length) return;
+        const parts = await Promise.all(Array.from({ length: meta.parts }, (_, i) =>
+          this.db.collection("snapshot").doc("part_" + i).get()));
+        this.clients = parts.flatMap((p) => (p.exists ? JSON.parse(p.data().rows) : [])).map(ClientCodec.fromRow);
+        this.clientsMeta = meta;
+        this.emit("clients");
+      }, (err) => this.emit("error", err)),
+      this.db.collection("config").doc("app").onSnapshot((ds) => {
+        this.mergeConfig(ds.exists ? ds.data() : null);
+        this.emit("config");
+      })
+    ];
+  }
+
+  async saveSnapshot(clients, meta) {
+    const rows = clients.map(ClientCodec.toRow);
+    const parts = [];
+    for (let i = 0; i < rows.length; i += FirebaseStore.PART_SIZE) parts.push(rows.slice(i, i + FirebaseStore.PART_SIZE));
+    const col = this.db.collection("snapshot");
+    for (let i = 0; i < parts.length; i++) await col.doc("part_" + i).set({ rows: JSON.stringify(parts[i]) });
+    const version = U.uid();
+    await col.doc("meta").set({ ...meta, parts: parts.length, version });
+    this.clients = clients; this.clientsMeta = { ...meta, parts: parts.length, version };
+    this.emit("clients");
+  }
+  _clean(e) { const { id, ...rest } = e; return JSON.parse(JSON.stringify(rest)); }
+  async saveEngagement(e) { await this.db.collection("engagements").doc(e.id).set(this._clean(e)); }
+  async saveEngagements(arr) {
+    for (let i = 0; i < arr.length; i += 400) {
+      const b = this.db.batch();
+      arr.slice(i, i + 400).forEach((e) => b.set(this.db.collection("engagements").doc(e.id), this._clean(e)));
+      await b.commit();
+    }
+  }
+  async addRelance(id, r) {
+    await this.db.collection("engagements").doc(id).update({ relances: firebase.firestore.FieldValue.arrayUnion(r) });
+  }
+  async listAgents() {
+    const qs = await this.db.collection("agents").get();
+    return qs.docs.map((d) => ({ uid: d.id, ...d.data() }));
+  }
+  /** Crée le compte d'un agent sans déconnecter l'administrateur (application secondaire). */
+  async createAgent(code, nom, pin) {
+    const exist = await this.db.collection("agents").where("code", "==", code).get();
+    if (!exist.empty) throw new Error("Ce code agent existe déjà.");
+    const second = firebase.apps.find((a) => a.name === "secondaire") || firebase.initializeApp(ENGAGE_CONFIG.FIREBASE_CONFIG, "secondaire");
+    let cred;
+    try {
+      cred = await second.auth().createUserWithEmailAndPassword(this.email(code), this.secret(pin));
+    } catch (e) {
+      if (e.code === "auth/email-already-in-use") throw new Error("Un ancien compte utilise déjà ce code : choisissez un autre code.");
+      throw e;
+    }
+    await second.auth().signOut();
+    await this.db.collection("agents").doc(cred.user.uid).set({ code, nom, role: "agent", actif: true, creeLe: new Date().toISOString() });
+  }
+  async setAgentActive(uid, actif) { await this.db.collection("agents").doc(uid).update({ actif }); }
+  async changeMyPin(oldPin, newPin) {
+    const u = this.auth.currentUser;
+    const cred = firebase.auth.EmailAuthProvider.credential(u.email, this.secret(oldPin));
+    try { await u.reauthenticateWithCredential(cred); } catch { throw new Error("Ancien PIN incorrect."); }
+    await u.updatePassword(this.secret(newPin));
+  }
+  async saveConfig(cfg) { await this.db.collection("config").doc("app").set(cfg); }
+  async addImport(log) { await this.db.collection("imports").doc(log.id).set(log); }
+  async listImports() {
+    const qs = await this.db.collection("imports").orderBy("le", "desc").limit(60).get();
+    return qs.docs.map((d) => d.data());
+  }
+}
+
+/** Fabrique : choisit le bon mode selon la configuration. */
+function createStore() {
+  return ENGAGE_CONFIG.FIREBASE_CONFIG ? new FirebaseStore() : new LocalStore();
+}

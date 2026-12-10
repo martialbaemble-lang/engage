@@ -1,0 +1,40 @@
+rules_version = '2';
+// Engagé — règles de sécurité Firestore
+// - Seuls les agents actifs (créés par l'administrateur) lisent et écrivent.
+// - Seul l'administrateur (code 00) gère les agents, le fichier des impayés,
+//   les messages et l'historique des imports.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAdmin() { return signedIn() && request.auth.token.email == 'a00@engage-eseka.example.com'; }
+    function agentDoc() { return /databases/$(db)/documents/agents/$(request.auth.uid); }
+    function isAgent() { return signedIn() && exists(agentDoc()) && get(agentDoc()).data.actif == true; }
+
+    match /agents/{uid} {
+      allow read: if isAgent() || (signedIn() && request.auth.uid == uid);
+      allow write: if isAdmin();
+    }
+    match /snapshot/{doc} {
+      allow read: if isAgent();
+      allow write: if isAdmin();
+    }
+    match /config/{doc} {
+      allow read: if isAgent();
+      allow write: if isAdmin();
+    }
+    match /imports/{doc} {
+      allow read: if isAgent();
+      allow write: if isAdmin();
+    }
+    match /engagements/{id} {
+      allow read: if isAgent();
+      allow create, update: if isAgent()
+        && request.resource.data.s is string
+        && request.resource.data.tranches is list
+        && request.resource.data.tranches.size() <= 12;
+      allow delete: if isAdmin();
+    }
+    // Tout le reste est fermé
+    match /{other=**} { allow read, write: if false; }
+  }
+}
