@@ -15,7 +15,7 @@ const ClientCodec = {
 };
 
 const DEFAULT_CONFIG = {
-  agence: "l'agence ENEO d'Eseka",
+  agence: "l'agence Socad'el d'Eseka",
   templates: {
     confirmation:
       "Bonjour {nom}, merci pour votre passage à {agence}. Vous vous êtes engagé(e) à régler {montant} le {date} (contrat {contrat}).{echeancier} Sans règlement à cette date, la coupure de votre électricité interviendra dans les heures qui suivent. Merci de votre compréhension.",
