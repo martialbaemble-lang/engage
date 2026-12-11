@@ -21,7 +21,7 @@ Quand un client en impayé passe au guichet sans pouvoir tout régler, on note *
 
 ## Modèle du fichier Excel (ne pas changer les en-têtes)
 
-Colonnes obligatoires : `SERVICE_NO`, `CUST_NAME`, `montant total impaye`.  
+Source unique : l export par facture **UNPAID_FOR_DIVISION_DPC_ESEKA** (dossier depot). Colonnes obligatoires : `SERVICE_NO`, `CUST_NAME`, `BILL_NO`, `DUE_AMT`. L agence est choisie à l import.  
 Colonnes utilisées si présentes : `METER_NUMBER`, `PHONE_NUMBER`, `nb factures impayees`, `date echeance la plus recente`, `zone`, `AGENCE`, `MORATORIUM_STATUS`.  
 Si le classeur contient plusieurs feuilles au bon modèle, l'application demande laquelle utiliser.
 

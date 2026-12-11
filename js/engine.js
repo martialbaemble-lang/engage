@@ -68,63 +68,99 @@ const EngagementRules = {
    --------------------------------------------------------- */
 const ImportService = {
   XLSX_URL: "vendor/xlsx.full.min.js",
-  // Colonnes du modèle « actual unpaid csc Eseka » (le nom doit rester le même)
-  COLONNES: [
+  // Modèle « par facture » (ex. UNPAID_FOR_DIVISION_DPC_ESEKA) : une ligne par facture impayée
+  COLONNES_FACTURES: [
     { key: "s", head: "SERVICE_NO", requis: true },
     { key: "n", head: "CUST_NAME", requis: true },
-    { key: "a", head: "montant total impaye", requis: true },
+    { key: "b", head: "BILL_NO", requis: true },
+    { key: "a", head: "DUE_AMT", requis: true },
+    { key: "bo", head: "OFFICIAL_BILL_NUM" },
+    { key: "d", head: "DUE_DATE" },
+    { key: "bd", head: "BILLING_DATE" },
+    { key: "tf", head: "TYPE_FACT" },
+    { key: "bs", head: "BILL_STATUS" },
     { key: "m", head: "METER_NUMBER" },
     { key: "p", head: "PHONE_NUMBER" },
-    { key: "f", head: "nb factures impayees" },
-    { key: "d", head: "date echeance la plus recente" },
-    { key: "z", head: "zone" },
     { key: "g", head: "AGENCE" },
-    { key: "mo", head: "MORATORIUM_STATUS" }
+    { key: "mo", head: "MORATORIUM_STATUS" },
+    { key: "cs", head: "COMPLAINT_STATUS" },
+    { key: "ci", head: "LAST_COMPLAINT_ID" },
+    { key: "st", head: "SERVICESTATUS" },
+    { key: "pk", head: "PK_CUST_ID" },
+    { key: "cat", head: "FK_CUST_CAT_ID" },
+    { key: "rg", head: "REGROUP_NAME" },
+    { key: "v", head: "VOLT_TP_ID" },
+    { key: "u", head: "COD_UNICOM" }
   ],
 
   async lire(file) {
     await U.loadScript(this.XLSX_URL);
     const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: "array", cellDates: true });
+    const wb = XLSX.read(buf, { type: "array", cellDates: true, dense: true });
     const feuilles = [];
     for (const name of wb.SheetNames) {
       const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: "" });
-      const res = this._analyser(rows);
-      feuilles.push({ name, ...res });
+      feuilles.push({ name, ...this._analyserFactures(rows) });
     }
     return feuilles;
   },
 
-  /** Repère la ligne d'en-tête, vérifie le modèle et convertit les lignes. */
-  _analyser(rows) {
-    const cible = this.COLONNES.map((c) => U.norm(c.head));
-    let hi = -1, idx = null;
+  /** Cherche la ligne d'en-tête qui contient toutes les colonnes obligatoires d'un modèle. */
+  _entete(rows, colonnes) {
+    const cible = colonnes.map((c) => U.norm(c.head));
+    const nbReq = colonnes.filter((c) => c.requis).length;
     for (let i = 0; i < Math.min(rows.length, 15); i++) {
       const h = rows[i].map(U.norm);
       const pos = cible.map((c) => h.indexOf(c));
-      const req = this.COLONNES.filter((c, k) => c.requis && pos[k] >= 0).length;
-      if (req === this.COLONNES.filter((c) => c.requis).length) { hi = i; idx = pos; break; }
+      if (colonnes.filter((c, k) => c.requis && pos[k] >= 0).length === nbReq) return { hi: i, idx: pos };
     }
-    if (hi < 0) {
-      const manquantes = this.COLONNES.filter((c) => c.requis).map((c) => c.head);
-      return { ok: false, manquantes, clients: [] };
-    }
-    const seen = new Map();
-    for (let i = hi + 1; i < rows.length; i++) {
-      const r = rows[i];
-      const get = (k) => { const j = idx[this.COLONNES.findIndex((c) => c.key === k)]; return j >= 0 ? r[j] : ""; };
-      const s = String(get("s") ?? "").trim();
-      if (!s || !/\d/.test(s)) continue;
-      const c = {
-        s, n: String(get("n") || "").trim(), m: String(get("m") || "").trim(), p: U.phone(get("p")),
-        a: Math.round(U.toNumber(get("a"))), f: U.toNumber(get("f")), d: this._date(get("d")),
-        z: String(get("z") || "").trim(), g: String(get("g") || "").trim(), mo: String(get("mo") || "").trim()
-      };
-      if (seen.has(s)) { const o = seen.get(s); o.a += c.a; o.f += c.f; } else seen.set(s, c);
-    }
-    const manquantesOpt = this.COLONNES.filter((c, k) => !c.requis && idx[k] < 0).map((c) => c.head);
-    return { ok: true, clients: [...seen.values()], manquantesOpt };
+    return null;
   },
+
+  /**
+   * Fichier par facture : regroupe les factures par client.
+   * Chaque client garde la liste de ses factures impayées : i = [[n° facture, montant, échéance], ...]
+   * Les clients sont rangés par agence (le fichier couvre toute la division).
+   */
+  _analyserFactures(rows) {
+    const cols = this.COLONNES_FACTURES;
+    const e = this._entete(rows, cols);
+    if (!e) return { ok: false };
+    const col = (k) => e.idx[cols.findIndex((c) => c.key === k)];
+    const J = Object.fromEntries(cols.map((c) => [c.key, col(c.key)]));
+    const get = (r, k) => (J[k] >= 0 ? r[J[k]] : "");
+    const parAgence = new Map(); // agence -> Map(contrat -> client)
+    for (let i = e.hi + 1; i < rows.length; i++) {
+      const r = rows[i];
+      const s = String(get(r, "s") ?? "").replace(/\.0+$/, "").trim();
+      if (!s || !/\d/.test(s)) continue;
+      const g = String(get(r, "g") || "").trim() || "(sans agence)";
+      const montant = Math.round(U.toNumber(get(r, "a")));
+      const no = String(get(r, "b") || get(r, "bo") || "").replace(/\.0+$/, "").trim();
+      const d = this._date(get(r, "d"));
+      if (!parAgence.has(g)) parAgence.set(g, new Map());
+      const m = parAgence.get(g);
+      let c = m.get(s);
+      const txt = (k) => String(get(r, k) ?? "").replace(/\.0+$/, "").trim();
+      if (!c) {
+        c = { s, n: txt("n"), m: txt("m"), p: "", a: 0, f: 0, d: "", z: "", g, mo: "", i: [],
+              x: { st: txt("st"), pk: txt("pk"), cat: txt("cat"), rg: txt("rg"), v: txt("v"), u: txt("u") } };
+        m.set(s, c);
+      }
+      if (!c.p) c.p = U.phone(get(r, "p"));
+      const mo = txt("mo"), cs = txt("cs");
+      if (mo) c.mo = mo;
+      c.a += montant; c.f += 1;
+      if (d > c.d) c.d = d;
+      // facture : [n°, montant, échéance, n° officiel, facturée le, type, statut, moratoire, réclamation, n° réclamation]
+      c.i.push([no, montant, d, txt("bo"), this._date(get(r, "bd")), txt("tf"), txt("bs"), mo, cs, txt("ci")]);
+    }
+    const agences = [...parAgence.entries()].map(([nom, m]) => ({ nom, clients: [...m.values()] }))
+      .sort((a, b) => b.clients.length - a.clients.length);
+    const manquantesOpt = cols.filter((c) => !c.requis && col(c.key) < 0).map((c) => c.head);
+    return { ok: agences.length > 0, type: "factures", agences, clients: agences[0]?.clients || [], manquantesOpt };
+  },
+
   _date(v) {
     if (!v) return "";
     if (v instanceof Date) return U.todayISO(new Date(v.getTime() + 12 * 3600000));
@@ -151,9 +187,27 @@ const ImportService = {
   },
 
   /**
+   * Montant payé par le client depuis l'engagement.
+   * - Si l'engagement a gardé la liste des factures du jour de l'engagement et que le
+   *   nouveau fichier est « par facture » : on additionne, facture par facture, ce qui a
+   *   disparu ou baissé. Une nouvelle facture n'entre pas dans le calcul : aucune confusion.
+   * - Sinon (ancien fichier agrégé) : baisse de la dette totale (méthode prudente).
+   * Le résultat inclut le versement fait au guichet le jour de l'engagement.
+   */
+  payeDepuisEngagement(e, c) {
+    if (!c) return { total: e.detteInitiale || 0, methode: "sorti" };
+    if (Array.isArray(e.factures) && e.factures.length && Array.isArray(c.i)) {
+      const now = new Map(c.i.map((x) => [String(x[0]), x[1]]));
+      const total = e.factures.reduce((s, [no, amt]) => s + Math.max(0, amt - (now.has(String(no)) ? now.get(String(no)) : 0)), 0);
+      return { total, methode: "factures" };
+    }
+    return { total: Math.max(0, (e.detteInitiale || 0) - c.a), methode: "dette" };
+  },
+
+  /**
    * Met à jour les engagements en cours d'après le nouveau fichier :
    * - client absent du fichier  => tout est payé, engagement soldé
-   * - dette qui a baissé        => les tranches couvertes sont marquées payées
+   * - factures payées ou dette en baisse => les tranches couvertes sont marquées payées
    * Retourne la liste des engagements modifiés.
    */
   majEngagements(engagements, nouveaux) {
@@ -166,16 +220,17 @@ const ImportService = {
       const c = N.get(e.s);
       let change = false;
       const payer = (t) => { t.statut = "paye"; t.payeLe = now; t.source = "auto"; change = true; };
+      const p = this.payeDepuisEngagement(e, c);
+      if (e.payeDetecte !== p.total) { e.payeDetecte = p.total; e.methode = p.methode; change = true; }
       if (!c) {
         e.tranches.forEach((t) => t.statut !== "paye" && payer(t));
         if (e.detteActuelle !== 0) { e.detteActuelle = 0; change = true; }
       } else {
-        const ref = (e.detteInitiale || 0) - (e.verseGuichet || 0); // dette attendue après le passage au guichet
-        const verse = Math.max(0, ref - c.a);
+        const pourTranches = Math.max(0, p.total - (e.verseGuichet || 0)); // le versement du guichet n'est pas une tranche
         let cumul = 0;
         for (const t of e.tranches) {
           cumul += t.montant;
-          if (t.statut !== "paye" && cumul <= verse) payer(t);
+          if (t.statut !== "paye" && cumul <= pourTranches) payer(t);
         }
         if (e.detteActuelle !== c.a) { e.detteActuelle = c.a; change = true; }
       }
@@ -215,7 +270,7 @@ const Messages = {
    --------------------------------------------------------- */
 class ClientSearch {
   constructor(clients) {
-    this.items = clients.map((c) => ({ c, key: " " + U.norm(c.n) + " " + c.s + " " + U.norm(c.m) + " " + (c.p || "") }));
+    this.items = clients.map((c) => ({ c, key: " " + U.norm(c.n) + " " + c.s + " " + U.norm(c.m) + " " + (c.p || "") + " " + ((c.x && c.x.pk) || "") }));
   }
   find(q, limit = 30) {
     const nq = U.norm(q);
@@ -239,13 +294,14 @@ class ClientSearch {
 const Stats = {
   calc(engagements, today = U.todayISO()) {
     const s = { enCours: 0, resteEnCours: 0, retard: 0, montantRetard: 0, jour: 0, montantJour: 0, semaine: 0, montantSemaine: 0,
-                echues: 0, tenues: 0, recupere: 0, soldes: 0, nonTenus: 0, parAgent: {}, crees7j: 0 };
+                echues: 0, tenues: 0, recupere: 0, guichet: 0, soldes: 0, nonTenus: 0, parAgent: {}, crees7j: 0 };
     for (const e of engagements) {
       if (e.statut === STATUT.ANNULE) continue;
       const ag = (s.parAgent[e.creePar?.nom || "?"] ||= { crees: 0, soldes: 0, nonTenus: 0, recupere: 0 });
       ag.crees++;
       if (U.diffDays(U.todayISO(new Date(e.creeLe)), today) < 7) s.crees7j++;
       if (e.statut === STATUT.SOLDE) { s.soldes++; ag.soldes++; }
+      s.guichet += e.verseGuichet || 0; ag.recupere += e.verseGuichet || 0;
       if (e.statut === STATUT.NON_TENU) { s.nonTenus++; ag.nonTenus++; }
       for (const t of e.tranches) {
         if (t.statut === "paye") { s.recupere += t.montant; ag.recupere += t.montant; s.echues++; s.tenues++; }
@@ -259,6 +315,7 @@ const Stats = {
         if (b === "jour" || b === "rappel" || b === "semaine") s.montantSemaine += m;
       }
     }
+    s.total = s.recupere + s.guichet;
     s.taux = s.echues ? Math.round((100 * s.tenues) / s.echues) : null;
     return s;
   },

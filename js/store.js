@@ -10,8 +10,8 @@
 
 /** Format compact d'un client dans l'instantané des impayés. */
 const ClientCodec = {
-  toRow: (c) => [c.s, c.n, c.m, c.p, c.a, c.f, c.d, c.z, c.g, c.mo],
-  fromRow: (r) => ({ s: r[0], n: r[1], m: r[2], p: r[3], a: r[4], f: r[5], d: r[6], z: r[7], g: r[8], mo: r[9] })
+  toRow: (c) => [c.s, c.n, c.m, c.p, c.a, c.f, c.d, c.z, c.g, c.mo, c.i || null, c.x || null],
+  fromRow: (r) => ({ s: r[0], n: r[1], m: r[2], p: r[3], a: r[4], f: r[5], d: r[6], z: r[7], g: r[8], mo: r[9], i: r[10] || null, x: r[11] || null })
 };
 
 const DEFAULT_CONFIG = {
@@ -170,7 +170,7 @@ class LocalStore extends Store {
 class FirebaseStore extends Store {
   get mode() { return "firebase"; }
   static SDK = "https://www.gstatic.com/firebasejs/10.12.2/";
-  static PART_SIZE = 2500; // clients par document (limite Firestore : 1 Mo par document)
+  static PART_SIZE = 800; // clients par document (limite Firestore : 1 Mo par document)
 
   email(code) { return "a" + code + ENGAGE_CONFIG.AUTH_SUFFIX; }
   secret(pin) { return "pin-" + pin + "-engage"; } // Firebase exige au moins 6 caractères
@@ -257,8 +257,14 @@ class FirebaseStore extends Store {
 
   async saveSnapshot(clients, meta) {
     const rows = clients.map(ClientCodec.toRow);
-    const parts = [];
-    for (let i = 0; i < rows.length; i += FirebaseStore.PART_SIZE) parts.push(rows.slice(i, i + FirebaseStore.PART_SIZE));
+    // Découpe en blocs de moins de ~700 Ko (limite Firestore : 1 Mo par document)
+    const parts = []; let cur = [], taille = 0;
+    for (const r of rows) {
+      const t = JSON.stringify(r).length + 1;
+      if (cur.length && taille + t > 700000) { parts.push(cur); cur = []; taille = 0; }
+      cur.push(r); taille += t;
+    }
+    if (cur.length) parts.push(cur);
     const col = this.db.collection("snapshot");
     for (let i = 0; i < parts.length; i++) await col.doc("part_" + i).set({ rows: JSON.stringify(parts[i]) });
     const version = U.uid();

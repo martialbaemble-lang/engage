@@ -186,3 +186,9 @@ textarea { resize: vertical; font-size: 14px; }
 .toast.on { opacity: 1; transform: translate(-50%, 0); } .toast.err { background: var(--retard); }
 
 @media (min-width: 600px) { main { padding: 16px 0; } }
+
+.tbl.kv th { width: 42%; color: var(--muted); font-weight: 600; font-size: 13px; }
+.tbl.small td, .tbl.small th { font-size: 13px; }
+.tbl.small td small { color: var(--muted); font-size: 12px; }
+.tbl tr.echue td:nth-child(2) { color: var(--retard); font-weight: 700; }
+.client-box + .banner, .sheet-body .banner { margin-top: 10px; }

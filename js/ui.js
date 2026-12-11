@@ -231,7 +231,9 @@ class EngageApp {
       reports ? `<span class="tag warn">Reporté ${reports}×</span>` : "",
       !U.phone(e.p) ? `<span class="tag">Pas de numéro</span>` : "",
       e.tranches.length > 1 ? `<span class="tag">Tranche ${idx}/${e.tranches.length}</span>` : "",
-      c && c.a < (e.detteInitiale - (e.verseGuichet || 0)) ? `<span class="tag ok">Dette en baisse : ${U.money(c.a)}</span>` : ""
+      c && c.a < (e.detteInitiale - (e.verseGuichet || 0)) ? `<span class="tag ok">Dette en baisse : ${U.money(c.a)}</span>` : "",
+      this._alertes(c).reclamation ? `<span class="tag warn">Réclamation en cours</span>` : "",
+      this._alertes(c).moratoire ? `<span class="tag warn">Moratoire</span>` : ""
     ].join("");
     return `
       <article class="card ${key}">
@@ -248,6 +250,31 @@ class EngageApp {
       </article>`;
   }
   _eng(id) { return this.store.engagements.find((e) => e.id === id); }
+  /** Alertes utiles tirées du fichier par facture. */
+  _alertes(c) {
+    if (!c) return { reclamation: false, moratoire: false };
+    const fact = Array.isArray(c.i) ? c.i : [];
+    return { reclamation: fact.some((x) => x[8]), moratoire: !!c.mo || fact.some((x) => x[7]) };
+  }
+  _ficheFactures(c) {
+    const x = c.x || {};
+    const al = this._alertes(c);
+    const lignes = [
+      ["Statut du service", x.st], ["N° client (PK)", x.pk], ["Catégorie", x.cat], ["Regroupement", x.rg], ["Tension", x.v], ["Code agence", x.u], ["Agence", c.g]
+    ].filter(([, v]) => v);
+    const fact = Array.isArray(c.i) ? [...c.i].sort((a, b) => String(a[2]).localeCompare(String(b[2]))) : [];
+    return `
+      ${al.reclamation ? `<p class="banner warn">⚠️ Réclamation en cours sur une facture : vérifier avant toute coupure.</p>` : ""}
+      ${al.moratoire ? `<p class="banner warn">Moratoire signalé : ${U.esc(c.mo || "voir les factures")}.</p>` : ""}
+      ${lignes.length ? `<table class="tbl kv">${lignes.map(([k, v]) => `<tr><th>${k}</th><td>${U.esc(v)}</td></tr>`).join("")}</table>` : ""}
+      ${fact.length ? `<h4>${fact.length} facture(s) impayée(s)</h4>
+        <table class="tbl small">
+          <tr><th>Facture</th><th>Échéance</th><th>Montant</th></tr>
+          ${fact.map((f) => `<tr class="${f[2] && f[2] < this.today ? "echue" : ""}">
+            <td>${U.esc(f[3] || f[0])}<br><small>${[f[5], f[4] ? "facturée le " + U.fmtDateLong(f[4]) : "", f[6]].filter(Boolean).map(U.esc).join(" · ")}${f[7] ? " · moratoire " + U.esc(f[7]) : ""}${f[8] ? ` · <b class="warn-t">réclamation ${U.esc(f[8])}${f[9] ? " n° " + U.esc(f[9]) : ""}</b>` : ""}</small></td>
+            <td>${f[2] ? U.fmtDateLong(f[2]) : "—"}</td><td><b>${U.money(f[1])}</b></td></tr>`).join("")}
+        </table>` : ""}`;
+  }
 
   async act_wa(d) {
     const e = this._eng(d.id); if (!e) return;
@@ -391,6 +418,8 @@ class EngageApp {
           <small>Contrat ${U.esc(c.s)} · compteur ${U.esc(c.m || "—")}${c.z ? " · zone " + U.esc(c.z) : ""}</small>
           <div class="dette"><span>Dette dans le fichier</span><b>${U.money(c.a)}</b></div>
           <small>${c.f || "?"} facture(s) impayée(s)${c.d ? " · dernière échéance " + U.fmtDateLong(c.d) : ""}</small>
+          ${this._alertes(c).reclamation ? `<small class="warn-t"><b>⚠️ Réclamation en cours sur une facture</b></small>` : ""}
+          ${this._alertes(c).moratoire ? `<small class="warn-t">Moratoire : ${U.esc(c.mo || "oui")}</small>` : ""}
         </div>`}
       ${existant.length ? `<div class="banner warn">Déjà un engagement en cours : ${U.money(EngagementRules.focus(existant[0])?.montant || 0)} le ${U.fmtDate(EngagementRules.focus(existant[0])?.date)}.
         <label class="check"><input type="checkbox" id="f-remplacer" checked> Remplacer l'ancien par celui-ci</label></div>` : ""}
@@ -484,6 +513,7 @@ class EngageApp {
       id: U.uid(), s: c.s, n: c.n, p: tel, z: c.z || "", detteInitiale: c.a, verseGuichet: Math.round(U.toNumber(document.getElementById("f-v").value)),
       detteActuelle: c.a, tranches: tr.map((t) => ({ id: U.uid(), date: t.date, montant: t.montant, statut: "attente" })),
       statut: STATUT.EN_COURS, note: document.getElementById("f-note").value.trim(), relances: [],
+      factures: Array.isArray(c.i) ? c.i.map((x) => [String(x[0]), x[1]]) : null,
       creePar: { uid: this.store.user.uid, nom: this.store.user.nom }, creeLe: now, majLe: now, manuel: !!c.manuel
     };
     const remplacer = document.getElementById("f-remplacer")?.checked;
@@ -553,6 +583,7 @@ class EngageApp {
         ${c ? `<small>${c.f || "?"} facture(s)${c.d ? " · dernière échéance " + U.fmtDateLong(c.d) : ""}${c.mo ? " · moratoire : " + U.esc(c.mo) : ""}</small>` : ""}
         ${tel ? `<small>Téléphone : <a href="${U.telLink(tel)}">${U.phoneDisplay(tel)}</a></small>` : ""}
       </div>
+      ${c ? this._ficheFactures(c) : ""}
       <div class="fiab">${fi.total ? `<b>${fi.tenus}/${fi.total}</b> engagement(s) tenu(s)` : "Aucun engagement terminé"}${fi.reports ? ` · ${fi.reports} report(s)` : ""}</div>
       ${c ? `<button class="btn primary block" data-act="nouveau" data-s="${U.esc(s)}">+ Nouvel engagement</button>` : ""}
       <h4>Historique</h4>
@@ -566,7 +597,7 @@ class EngageApp {
     return `<div class="eng">
       <div class="eng-h"><span class="st ${e.statut} ${b || ""}">${e.statut === STATUT.EN_COURS && b === "retard" ? "En retard" : LIBELLE_STATUT[e.statut]}</span>
         <small>Noté le ${U.fmtDateTime(e.creeLe)} par ${U.esc(e.creePar?.nom || "?")}</small></div>
-      <small>Dette au départ ${U.money(e.detteInitiale)}${e.verseGuichet ? ` · versé au guichet ${U.money(e.verseGuichet)}` : ""}</small>
+      <small>Dette au départ ${U.money(e.detteInitiale)}${e.verseGuichet ? ` · versé au guichet ${U.money(e.verseGuichet)}` : ""}${e.payeDetecte ? ` · payé détecté ${U.money(e.payeDetecte)}${e.methode === "factures" ? " (par facture)" : ""}` : ""}</small>
       <ul class="tr-list">${e.tranches.map((t) => `<li class="${t.statut === "paye" ? "paye" : t.date < this.today ? "retard" : ""}">
         <span>${U.fmtDate(t.date)}</span><b>${U.money(t.montant)}</b>
         <em>${t.statut === "paye" ? (t.source === "auto" ? "payée (fichier)" : "payée") : t.date < this.today ? "en retard" : "à venir"}${(t.reports || []).length ? ` · reportée ${(t.reports || []).length}×` : ""}</em></li>`).join("")}</ul>
@@ -597,7 +628,7 @@ class EngageApp {
       <div class="tiles">
         <div class="tile"><span>Engagements en cours</span><b>${s.enCours}</b><small>${U.money(s.resteEnCours)} attendus</small></div>
         <div class="tile"><span>Taux de respect</span><b>${s.taux === null ? "—" : s.taux + " %"}</b><small>${s.tenues}/${s.echues} tranches échues payées</small></div>
-        <div class="tile good"><span>Récupéré grâce aux engagements</span><b>${U.money(s.recupere)}</b><small>${s.soldes} engagement(s) soldé(s)</small></div>
+        <div class="tile good"><span>Récupéré grâce aux engagements</span><b>${U.money(s.total)}</b><small>dont ${U.money(s.guichet)} versés au guichet · ${s.soldes} soldé(s)</small></div>
         <div class="tile bad"><span>En retard</span><b>${s.retard}</b><small>${U.money(s.montantRetard)} · ${s.nonTenus} non tenu(s)</small></div>
         <div class="tile"><span>Attendu sous 7 jours</span><b>${U.money(s.montantSemaine)}</b><small>dont ${U.money(s.montantJour)} aujourd'hui</small></div>
         <div class="tile"><span>Notés ces 7 derniers jours</span><b>${s.crees7j}</b><small>engagements</small></div>
@@ -645,8 +676,8 @@ class EngageApp {
     return `
       <section class="panel">
         <h3>1. Fichier des impayés du jour</h3>
-        <p class="muted small">Modèle attendu : « actual unpaid csc Eseka » (colonnes SERVICE_NO, CUST_NAME, montant total impaye, PHONE_NUMBER…). À faire de préférence depuis l'ordinateur du bureau.</p>
-        ${m ? `<p class="small">Fichier actuel : <b>${U.esc(m.fileName || "")}</b> · ${m.count} clients · ${U.money(m.montantTotal || 0)} · importé ${U.fmtDateTime(m.importedAt)} par ${U.esc(m.importedBy || "")}</p>` : `<p class="banner warn">Aucun fichier importé pour l'instant.</p>`}
+        <p class="muted small">Source unique : l'export par facture « UNPAID_FOR_DIVISION_DPC_ESEKA » (dossier depot). Colonnes obligatoires : SERVICE_NO, CUST_NAME, BILL_NO, DUE_AMT. Les paiements sont détectés facture par facture. À faire depuis l'ordinateur du bureau, chaque matin.</p>
+        ${m ? `<p class="small">Fichier actuel : <b>${U.esc(m.fileName || "")}</b>${m.agence ? " · " + U.esc(m.agence) : ""} · ${m.count} clients · ${U.money(m.montantTotal || 0)} · importé ${U.fmtDateTime(m.importedAt)} par ${U.esc(m.importedBy || "")}</p>` : `<p class="banner warn">Aucun fichier importé pour l'instant.</p>`}
         <label class="file"><input type="file" id="imp-file" accept=".xlsx,.xls,.xlsm,.csv"><span>Choisir le fichier Excel…</span></label>
         <div id="imp-zone"></div>
       </section>
@@ -695,23 +726,40 @@ class EngageApp {
       const feuilles = await ImportService.lire(file);
       const bonnes = feuilles.filter((f) => f.ok && f.clients.length);
       if (!bonnes.length) {
-        z.innerHTML = `<p class="banner warn">Ce fichier ne respecte pas le modèle. Colonnes obligatoires introuvables : ${U.esc(ImportService.COLONNES.filter((c) => c.requis).map((c) => c.head).join(", "))}.</p>`;
+        z.innerHTML = `<p class="banner warn">Ce fichier n'est pas l'export par facture attendu (UNPAID_FOR_DIVISION…). Colonnes obligatoires introuvables : SERVICE_NO, CUST_NAME, BILL_NO, DUE_AMT.</p>`;
         return;
       }
       this._imp = { file, bonnes, sel: 0 };
       this._renderImport();
     } catch (e) { z.innerHTML = `<p class="err">Lecture impossible : ${U.esc(e.message)}</p>`; }
   }
+  /** Clients retenus pour l'import (feuille choisie, et agence pour un fichier par facture). */
+  _impClients() {
+    const f = this._imp.bonnes[this._imp.sel];
+    if (f.type !== "factures") return f.clients;
+    const a = f.agences.find((x) => x.nom === this._imp.agence) || f.agences[0];
+    this._imp.agence = a.nom;
+    return a.clients;
+  }
   _renderImport() {
-    const { bonnes, sel, file } = this._imp;
+    const { bonnes, sel } = this._imp;
     const f = bonnes[sel];
-    const diff = ImportService.comparer(this.store.clients, f.clients);
-    const engMaj = ImportService.majEngagements(this.store.engagements, f.clients);
+    if (f.type === "factures" && !this._imp.agence) {
+      const pref = localStorage.getItem("engage_agenceImport") || this.store.clientsMeta?.agence || "CSC_ESEKA";
+      this._imp.agence = (f.agences.find((a) => a.nom === pref) || f.agences.find((a) => /ESEKA/i.test(a.nom)) || f.agences[0]).nom;
+    }
+    const clients = this._impClients();
+    const nbFact = f.type === "factures" ? clients.reduce((n, c) => n + c.i.length, 0) : 0;
+    const diff = ImportService.comparer(this.store.clients, clients);
+    const engMaj = ImportService.majEngagements(this.store.engagements, clients);
     const solde = engMaj.filter((e) => e.statut === STATUT.SOLDE).length;
     document.getElementById("imp-zone").innerHTML = `
-      ${bonnes.length > 1 ? `<label>Feuille à utiliser<select id="imp-sheet">${bonnes.map((b, i) => `<option value="${i}" ${i === sel ? "selected" : ""}>${U.esc(b.name)} (${b.clients.length} clients)</option>`).join("")}</select></label>` : ""}
+      ${bonnes.length > 1 ? `<label>Feuille à utiliser<select id="imp-sheet">${bonnes.map((b, i) => `<option value="${i}" ${i === sel ? "selected" : ""}>${U.esc(b.name)} (${b.type === "factures" ? "par facture" : b.clients.length + " clients"})</option>`).join("")}</select></label>` : ""}
+      ${f.type === "factures" ? `
+        <p class="banner ok">Fichier par facture : les paiements seront détectés facture par facture, sans confusion avec les nouvelles factures.</p>
+        <label>Agence à importer<select id="imp-agence">${f.agences.map((a) => `<option value="${U.esc(a.nom)}" ${a.nom === this._imp.agence ? "selected" : ""}>${U.esc(a.nom)} (${a.clients.length} clients)</option>`).join("")}</select></label>` : ""}
       <div class="preview">
-        <div><b>${diff.total}</b><span>clients en impayé</span></div>
+        <div><b>${diff.total}</b><span>clients en impayé${nbFact ? ` · ${nbFact} factures` : ""}</span></div>
         <div><b>${U.money(diff.montantTotal)}</b><span>montant total</span></div>
         ${this.store.clients.length ? `
         <div class="good"><b>${diff.sortis}</b><span>sortis du fichier (ont payé) · ${U.money(diff.montantSortis)}</span></div>
@@ -719,21 +767,26 @@ class EngageApp {
         <div><b>${diff.nouveaux}</b><span>nouveaux clients</span></div>` : ""}
         <div class="good"><b>${engMaj.length}</b><span>engagement(s) mis à jour, dont ${solde} soldé(s)</span></div>
       </div>
+      ${this.store.clientsMeta && this.store.clientsMeta.agence && f.type === "factures" && this.store.clientsMeta.agence !== this._imp.agence ? `<p class="banner warn">Attention : la base actuelle est celle de ${U.esc(this.store.clientsMeta.agence)}. Importer une autre agence remplacera sa liste de clients.</p>` : ""}
       ${f.manquantesOpt?.length ? `<p class="small warn-t">Colonnes absentes (facultatives) : ${U.esc(f.manquantesOpt.join(", "))}</p>` : ""}
       <button class="btn primary block big" data-act="appliquerImport">Mettre à jour la base</button>`;
-    document.getElementById("imp-sheet")?.addEventListener("change", (ev) => { this._imp.sel = Number(ev.target.value); this._renderImport(); });
+    document.getElementById("imp-sheet")?.addEventListener("change", (ev) => { this._imp.sel = Number(ev.target.value); this._imp.agence = null; this._renderImport(); });
+    document.getElementById("imp-agence")?.addEventListener("change", (ev) => { this._imp.agence = ev.target.value; this._renderImport(); });
   }
   async act_appliquerImport(d, btn) {
     const { bonnes, sel, file } = this._imp;
     const f = bonnes[sel];
     btn.disabled = true; btn.textContent = "Mise à jour en cours…";
     try {
-      const diff = ImportService.comparer(this.store.clients, f.clients);
-      const engMaj = ImportService.majEngagements(this.store.engagements, f.clients);
-      const meta = { count: f.clients.length, montantTotal: diff.montantTotal, importedAt: new Date().toISOString(), importedBy: this.store.user.nom, fileName: file.name + " / " + f.name };
-      await this.store.saveSnapshot(f.clients, meta);
+      const clients = this._impClients();
+      const diff = ImportService.comparer(this.store.clients, clients);
+      const engMaj = ImportService.majEngagements(this.store.engagements, clients);
+      const meta = { count: clients.length, montantTotal: diff.montantTotal, importedAt: new Date().toISOString(), importedBy: this.store.user.nom,
+                     fileName: file.name + " / " + f.name, type: f.type || "clients", agence: f.type === "factures" ? this._imp.agence : (clients[0]?.g || "") };
+      await this.store.saveSnapshot(clients, meta);
       if (engMaj.length) await this.store.saveEngagements(engMaj);
-      await this.store.addImport({ id: U.uid(), le: meta.importedAt, par: meta.importedBy, fichier: meta.fileName, total: diff.total, sortis: diff.sortis, montantSortis: diff.montantSortis, baisses: diff.baisses, engMaj: engMaj.length });
+      await this.store.addImport({ id: U.uid(), le: meta.importedAt, par: meta.importedBy, fichier: meta.fileName, agence: meta.agence, total: diff.total, sortis: diff.sortis, montantSortis: diff.montantSortis, baisses: diff.baisses, engMaj: engMaj.length });
+      if (f.type === "factures") localStorage.setItem("engage_agenceImport", this._imp.agence);
       this._imp = null;
       this.toast(`Base mise à jour : ${diff.total} clients, ${engMaj.length} engagement(s) mis à jour.`);
       this.renderView();
