@@ -28,5 +28,5 @@ window.ENGAGE_CONFIG = {
   AUTH_SUFFIX: "@engage-eseka.example.com",
 
   // Version affichée et utilisée pour le cache hors connexion.
-  VERSION: "1.0.1"
+  VERSION: "1.0.2"
 };
