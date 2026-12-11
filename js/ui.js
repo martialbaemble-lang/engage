@@ -287,7 +287,7 @@ class EngageApp {
   async act_appel(d) {
     const e = this._eng(d.id); if (!e) return;
     const l = U.telLink(e.p); if (!l) return;
-    window.location.href = l;
+    const a = document.createElement("a"); a.href = l; a.rel = "noopener"; document.body.appendChild(a); a.click(); a.remove(); // ouvre le composeur sans quitter l'appli
     await this.store.addRelance(e.id, { le: new Date().toISOString(), par: this.store.user.nom, type: "appel" });
   }
   act_plus(d) {
@@ -353,7 +353,7 @@ class EngageApp {
     const e = structuredClone(this._eng(d.id));
     EngagementRules.reporter(e, v, this.store.user.nom);
     await this.store.saveEngagement(e);
-    this.closeSheet(); this.toast("Échéance reportée au " + U.fmtDate(v) + ".");
+    this.closeSheet(); this.toast("Échéance reportée au " + U.fmtDate(v));
   }
 
   /* ================= feuille (panneau du bas) ================= */

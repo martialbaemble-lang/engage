@@ -223,6 +223,9 @@ const ImportService = {
       const c = N.get(e.s);
       let change = false;
       const payer = (t) => { t.statut = "paye"; t.payeLe = now; t.source = "auto"; change = true; };
+      // Client saisi à la main et jamais vu dans le fichier : son absence ne prouve pas qu'il a payé
+      if (!c && e.manuel && !e.vuDansFichier) continue;
+      if (c && e.manuel && !e.vuDansFichier) { e.vuDansFichier = true; change = true; }
       const p = this.payeDepuisEngagement(e, c);
       if (e.payeDetecte !== p.total) { e.payeDetecte = p.total; e.methode = p.methode; change = true; }
       if (!c) {
