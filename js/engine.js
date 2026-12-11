@@ -7,6 +7,8 @@
    ========================================================= */
 
 const STATUT = { EN_COURS: "en_cours", SOLDE: "solde", NON_TENU: "non_tenu", ANNULE: "annule" };
+/** Pénalités de fraude selon le type de compteur. */
+const PENALITES = { mono: { label: "Monophasé", montant: 4174 }, tri: { label: "Triphasé", montant: 5366 } };
 const LIBELLE_STATUT = { en_cours: "En cours", solde: "Soldé", non_tenu: "Non tenu (coupure)", annule: "Annulé" };
 
 const EngagementRules = {
@@ -195,6 +197,11 @@ const ImportService = {
    * Le résultat inclut le versement fait au guichet le jour de l'engagement.
    */
   payeDepuisEngagement(e, c) {
+    const pen = e.penalite && e.penalite.payee ? e.penalite.montant : 0; // pénalité de fraude payée (hors factures)
+    const r = this._payeFactures(e, c);
+    return { total: r.total + pen, methode: r.methode };
+  },
+  _payeFactures(e, c) {
     if (!c) return { total: e.detteInitiale || 0, methode: "sorti" };
     if (Array.isArray(e.factures) && e.factures.length && Array.isArray(c.i)) {
       const now = new Map(c.i.map((x) => [String(x[0]), x[1]]));
@@ -285,8 +292,13 @@ class ClientSearch {
     const res = [];
     for (const it of this.items) {
       if (!toks.every((t) => it.key.includes(t))) continue;
-      const nn = U.norm(it.c.n);
-      const score = nn.startsWith(nq) ? 0 : (" " + nn).includes(" " + toks[0]) ? 1 : 2;
+      const nn = " " + U.norm(it.c.n);
+      // 0 : le nom commence par la saisie ; 1 : chaque mot tapé commence un mot du nom ;
+      // 2 : contrat/compteur qui commence par la saisie ; 3 : tout dans le nom ; 4 : le reste
+      const score = nn.startsWith(" " + nq) ? 0
+        : toks.every((t) => nn.includes(" " + t)) ? 1
+        : (it.c.s.startsWith(nq.replace(/ /g, "")) || U.norm(it.c.m).startsWith(nq)) ? 2
+        : toks.every((t) => nn.includes(t)) ? 3 : 4;
       res.push({ c: it.c, score });
     }
     res.sort((a, b) => a.score - b.score || a.c.n.localeCompare(b.c.n));
@@ -300,7 +312,7 @@ class ClientSearch {
 const Stats = {
   calc(engagements, today = U.todayISO()) {
     const s = { enCours: 0, resteEnCours: 0, retard: 0, montantRetard: 0, jour: 0, montantJour: 0, semaine: 0, montantSemaine: 0,
-                echues: 0, tenues: 0, recupere: 0, guichet: 0, soldes: 0, nonTenus: 0, parAgent: {}, crees7j: 0 };
+                echues: 0, tenues: 0, recupere: 0, guichet: 0, soldes: 0, pen: { n: 0, payees: 0, montantPaye: 0, montantAttente: 0 }, nonTenus: 0, parAgent: {}, crees7j: 0 };
     for (const e of engagements) {
       if (e.statut === STATUT.ANNULE) continue;
       const ag = (s.parAgent[e.creePar?.nom || "?"] ||= { crees: 0, soldes: 0, nonTenus: 0, recupere: 0 });
@@ -308,6 +320,11 @@ const Stats = {
       if (U.diffDays(U.todayISO(new Date(e.creeLe)), today) < 7) s.crees7j++;
       if (e.statut === STATUT.SOLDE) { s.soldes++; ag.soldes++; }
       s.guichet += e.verseGuichet || 0; ag.recupere += e.verseGuichet || 0;
+      if (e.penalite) {
+        s.pen.n++;
+        if (e.penalite.payee) { s.pen.payees++; s.pen.montantPaye += e.penalite.montant; }
+        else s.pen.montantAttente += e.penalite.montant;
+      }
       if (e.statut === STATUT.NON_TENU) { s.nonTenus++; ag.nonTenus++; }
       for (const t of e.tranches) {
         if (t.statut === "paye") { s.recupere += t.montant; ag.recupere += t.montant; s.echues++; s.tenues++; }
@@ -348,6 +365,7 @@ const ExportService = {
         "Tranche": `${i + 1}/${e.tranches.length}`, "Date promise": U.fmtDateLong(t.date), "Montant promis": t.montant,
         "État tranche": t.statut === "paye" ? (t.source === "auto" ? "Payée (fichier)" : "Payée (manuel)") : t.date < U.todayISO() ? "En retard" : "À venir",
         "Reports": (t.reports || []).length, "Statut engagement": LIBELLE_STATUT[e.statut] || e.statut,
+        "Pénalité fraude": e.penalite ? `${PENALITES[e.penalite.type]?.label || ""} ${e.penalite.montant}` : "", "Pénalité payée": e.penalite ? (e.penalite.payee ? "Oui" : "Non") : "",
         "Relances": (e.relances || []).length, "Dette actuelle": e.detteActuelle ?? "", "Note": e.note || ""
       }));
     }

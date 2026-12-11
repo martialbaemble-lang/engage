@@ -227,9 +227,10 @@ class EngageApp {
     const reports = EngagementRules.nbReports(e);
     const c = this.store.clientMap().get(e.s);
     const tags = [
-      rel.length ? `<span class="tag ok">Relancé aujourd'hui par ${U.esc(rel[rel.length - 1].par)} (${rel[rel.length - 1].type === "appel" ? "appel" : rel[rel.length - 1].type === "visite" ? "visite" : "WhatsApp"})</span>` : "",
+      rel.length ? `<span class="tag ok">Relancé aujourd'hui par ${U.esc(rel[rel.length - 1].par)} (${({ appel: "appel", visite: "visite", sms: "SMS" })[rel[rel.length - 1].type] || "WhatsApp"})</span>` : "",
       reports ? `<span class="tag warn">Reporté ${reports}×</span>` : "",
-      !U.phone(e.p) ? `<span class="tag">Pas de numéro</span>` : "",
+      U.phone(e.p) ? `<span class="tag tel">📞 ${U.phoneDisplay(e.p)}</span>` : `<span class="tag warn">Pas de numéro</span>`,
+      e.penalite ? `<span class="tag ${e.penalite.payee ? "ok" : "warn"}">Pénalité ${U.money(e.penalite.montant)} ${e.penalite.payee ? "payée" : "non payée"}</span>` : "",
       e.tranches.length > 1 ? `<span class="tag">Tranche ${idx}/${e.tranches.length}</span>` : "",
       c && c.a < (e.detteInitiale - (e.verseGuichet || 0)) ? `<span class="tag ok">Dette en baisse : ${U.money(c.a)}</span>` : "",
       this._alertes(c).reclamation ? `<span class="tag warn">Réclamation en cours</span>` : "",
@@ -284,6 +285,45 @@ class EngageApp {
     window.open(link, "_blank");
     await this.store.addRelance(e.id, { le: new Date().toISOString(), par: this.store.user.nom, type: "whatsapp", msg: type });
   }
+  async act_sms(d) {
+    const e = this._eng(d.id); if (!e) return;
+    const type = d.type || Messages.typePour(e, this.today);
+    const l = U.smsLink(e.p, Messages.texte(type, e, this.store.config));
+    if (!l) return this.toast("Numéro de téléphone invalide.", "err");
+    const a = document.createElement("a"); a.href = l; document.body.appendChild(a); a.click(); a.remove();
+    await this.store.addRelance(e.id, { le: new Date().toISOString(), par: this.store.user.nom, type: "sms", msg: type });
+  }
+  act_telForm(d) {
+    const e = this._eng(d.id); if (!e) return;
+    const c = this.store.clientMap().get(e.s);
+    const autres = c ? U.phones(c.p).filter((x) => x !== e.p) : [];
+    this.sheet(`<h3>Numéro de ${U.esc(U.title(e.n))}</h3>
+      <p class="muted">Numéro actuel : <b>${U.phoneDisplay(e.p) || "aucun"}</b></p>
+      ${autres.length ? `<div class="chips"><span class="muted small">Dans le fichier :</span>${autres.map((x) => `<button class="chip" data-act="setTel" data-v="${U.phoneDisplay(x)}">${U.phoneDisplay(x)}</button>`).join("")}</div>` : ""}
+      <label>Nouveau numéro<input id="tel-new" inputmode="tel" placeholder="6XX XX XX XX" value=""></label>
+      <p class="err" id="tel-err"></p>
+      <div class="row-btns"><button class="btn ghost" data-act="closeSheet">Annuler</button>
+      <button class="btn primary" data-act="telOk" data-id="${e.id}">Enregistrer</button></div>`);
+    setTimeout(() => document.getElementById("tel-new")?.focus(), 80);
+  }
+  act_setTel(d) { document.getElementById("tel-new").value = d.v; }
+  async act_telOk(d) {
+    const v = document.getElementById("tel-new").value, tel = U.phone(v);
+    if (!tel) return (document.getElementById("tel-err").textContent = "Numéro invalide (9 chiffres commençant par 6).");
+    const e = structuredClone(this._eng(d.id));
+    e.historiqueTel = [...(e.historiqueTel || []), { ancien: e.p || "", le: new Date().toISOString(), par: this.store.user.nom }];
+    e.p = tel; e.majLe = new Date().toISOString();
+    await this.store.saveEngagement(e);
+    this.closeSheet(); this.toast("Numéro enregistré : " + U.phoneDisplay(tel));
+  }
+  async act_penPayee(d) {
+    const e = structuredClone(this._eng(d.id));
+    if (!e.penalite) return;
+    e.penalite.payee = true; e.penalite.payeeLe = new Date().toISOString(); e.penalite.par = this.store.user.nom;
+    e.majLe = e.penalite.payeeLe;
+    await this.store.saveEngagement(e);
+    this.closeSheet(); this.toast("Pénalité marquée payée.");
+  }
   async act_appel(d) {
     const e = this._eng(d.id); if (!e) return;
     const l = U.telLink(e.p); if (!l) return;
@@ -300,6 +340,9 @@ class EngageApp {
         <button data-act="payer" data-id="${e.id}">✅ <span>Le client a payé cette tranche<small>À faire si le paiement n'apparaît pas encore dans le fichier</small></span></button>
         <button data-act="reporterForm" data-id="${e.id}">📅 <span>Reporter la date<small>Le client demande un délai</small></span></button>
         <button data-act="visite" data-id="${e.id}">🚶 <span>Relance faite sur le terrain<small>Note qu'un agent est passé voir le client</small></span></button>
+        <button data-act="sms" data-id="${e.id}">✉️ <span>Envoyer par SMS<small>Pour un client qui n'a pas WhatsApp${e.p ? " · " + U.phoneDisplay(e.p) : ""}</small></span></button>
+        <button data-act="telForm" data-id="${e.id}">📞 <span>Modifier le numéro du client<small>Actuel : ${e.p ? U.phoneDisplay(e.p) : "aucun"}</small></span></button>
+        ${e.penalite && !e.penalite.payee ? `<button data-act="penPayee" data-id="${e.id}">⚖️ <span>Pénalité de fraude payée<small>${U.money(e.penalite.montant)} (${PENALITES[e.penalite.type]?.label || ""})</small></span></button>` : ""}
         <button data-act="waChoix" data-id="${e.id}">💬 <span>Choisir un autre message WhatsApp</span></button>
         <button data-act="nonTenu" data-id="${e.id}" class="danger">✂️ <span>Non tenu : envoyer en coupure<small>Le client n'a pas respecté son engagement</small></span></button>
         <button data-act="fiche" data-s="${U.esc(e.s)}">👤 <span>Voir la fiche du client</span></button>
@@ -406,7 +449,7 @@ class EngageApp {
   }
   _formFor(c) {
     const existant = c.s ? this.store.engagements.filter((e) => e.s === c.s && e.statut === STATUT.EN_COURS) : [];
-    this._form = { c, tranches: [{ date: U.addDays(this.today, 7), montant: c.a }], verse: 0 };
+    this._form = { c, tranches: [{ date: U.addDays(this.today, 7), montant: c.a }], verse: 0, pen: "" };
     const body = document.querySelector("#sheet-root .sheet-body");
     body.innerHTML = `
       <div class="sheet-head"><button class="x" data-act="nouveau">${ICON.back}</button><h3>Engagement</h3><button class="x" data-act="closeSheet">✕</button></div>
@@ -423,7 +466,14 @@ class EngageApp {
         </div>`}
       ${existant.length ? `<div class="banner warn">Déjà un engagement en cours : ${U.money(EngagementRules.focus(existant[0])?.montant || 0)} le ${U.fmtDate(EngagementRules.focus(existant[0])?.date)}.
         <label class="check"><input type="checkbox" id="f-remplacer" checked> Remplacer l'ancien par celui-ci</label></div>` : ""}
-      <label>Téléphone WhatsApp<input id="f-p" inputmode="tel" value="${U.esc(U.phoneDisplay(c.p))}" placeholder="6XX XX XX XX"></label>
+      <label>Téléphone du client (WhatsApp, SMS, appel)<input id="f-p" inputmode="tel" value="${U.esc(U.phoneDisplay(c.p))}" placeholder="6XX XX XX XX"></label>
+      <p class="muted small">Si le client vous donne un autre numéro, effacez celui-ci et tapez le sien.</p>
+      <h4>Pénalité de fraude</h4>
+      <div class="chips" id="f-pen">
+        <button class="chip on" data-act="pen" data-v="">Aucune</button>
+        ${Object.entries(PENALITES).map(([k, p]) => `<button class="chip" data-act="pen" data-v="${k}">${p.label} ${U.money(p.montant)}</button>`).join("")}
+      </div>
+      <label class="check" id="f-pen-paye-box" hidden><input type="checkbox" id="f-pen-paye"> Pénalité payée aujourd'hui au guichet (comptée dans « Versé »)</label>
       <label>Versé aujourd'hui au guichet (F)<input id="f-v" inputmode="numeric" placeholder="0" value=""></label>
       <div class="reste">Reste à payer : <b id="f-reste">${U.money(c.a)}</b></div>
       <h4>Échéancier</h4>
@@ -447,7 +497,14 @@ class EngageApp {
   _resteForm() {
     const f = this._form;
     const dette = f.c.manuel ? U.toNumber(document.getElementById("f-a")?.value) : f.c.a;
-    return Math.max(0, dette - U.toNumber(document.getElementById("f-v")?.value));
+    const pen = f.pen ? PENALITES[f.pen].montant : 0;
+    return Math.max(0, dette + pen - U.toNumber(document.getElementById("f-v")?.value));
+  }
+  act_pen(d) {
+    this._form.pen = d.v;
+    document.querySelectorAll("#f-pen .chip").forEach((c) => c.classList.toggle("on", c.dataset.v === d.v));
+    document.getElementById("f-pen-paye-box").hidden = !d.v;
+    this._recalc(true);
   }
   _recalc(resplit) {
     const reste = this._resteForm();
@@ -514,6 +571,8 @@ class EngageApp {
       detteActuelle: c.a, tranches: tr.map((t) => ({ id: U.uid(), date: t.date, montant: t.montant, statut: "attente" })),
       statut: STATUT.EN_COURS, note: document.getElementById("f-note").value.trim(), relances: [],
       factures: Array.isArray(c.i) ? c.i.map((x) => ({ n: String(x[0]), a: x[1] })) : null, // objets : Firestore refuse les listes de listes
+      penalite: f.pen ? { type: f.pen, montant: PENALITES[f.pen].montant, payee: !!document.getElementById("f-pen-paye")?.checked,
+                          ...(document.getElementById("f-pen-paye")?.checked ? { payeeLe: now, par: this.store.user.nom } : {}) } : null,
       creePar: { uid: this.store.user.uid, nom: this.store.user.nom }, creeLe: now, majLe: now, manuel: !!c.manuel
     };
     const remplacer = document.getElementById("f-remplacer")?.checked;
@@ -527,7 +586,9 @@ class EngageApp {
         <h3>Engagement enregistré</h3>
         <p><b>${U.esc(U.title(e.n))}</b> : ${e.tranches.map((t) => `${U.money(t.montant)} le ${U.fmtDate(t.date)}`).join(", ")}</p>
         <p class="muted small">Tous les agents le voient. Rappel automatique 2 jours avant.</p>
-        ${e.p ? `<button class="btn wa block big" data-act="wa" data-id="${e.id}" data-type="confirmation">${ICON.wa}<span>Envoyer la confirmation au client</span></button>` : `<p class="banner warn">Pas de numéro : pensez à demander le WhatsApp du client.</p>`}
+        ${e.p ? `<p class="small">Numéro du client : <b>${U.phoneDisplay(e.p)}</b></p>
+          <button class="btn wa block big" data-act="wa" data-id="${e.id}" data-type="confirmation">${ICON.wa}<span>Confirmation par WhatsApp</span></button>
+          <button class="btn block" data-act="sms" data-id="${e.id}" data-type="confirmation">✉️ <span>Confirmation par SMS (client sans WhatsApp)</span></button>` : `<p class="banner warn">Pas de numéro : pensez à demander le numéro du client.</p>`}
         <button class="btn ghost block" data-act="closeSheet">Terminer</button>
         <button class="link" data-act="nouveau">+ Noter un autre engagement</button>
       </div>`;
@@ -601,8 +662,10 @@ class EngageApp {
       <ul class="tr-list">${e.tranches.map((t) => `<li class="${t.statut === "paye" ? "paye" : t.date < this.today ? "retard" : ""}">
         <span>${U.fmtDate(t.date)}</span><b>${U.money(t.montant)}</b>
         <em>${t.statut === "paye" ? (t.source === "auto" ? "payée (fichier)" : "payée") : t.date < this.today ? "en retard" : "à venir"}${(t.reports || []).length ? ` · reportée ${(t.reports || []).length}×` : ""}</em></li>`).join("")}</ul>
+      ${e.p ? `<small>Numéro : ${U.phoneDisplay(e.p)}</small>` : ""}
+      ${e.penalite ? `<small class="${e.penalite.payee ? "ok-t" : "warn-t"}">Pénalité de fraude (${PENALITES[e.penalite.type]?.label || ""}) : ${U.money(e.penalite.montant)} · ${e.penalite.payee ? "payée" : "non payée"}</small>` : ""}
       ${e.note ? `<small>Note : ${U.esc(e.note)}</small>` : ""}
-      ${(e.relances || []).length ? `<details><summary>${e.relances.length} relance(s)</summary><ul class="rel">${e.relances.map((r) => `<li>${U.fmtDateTime(r.le)} · ${U.esc(r.par)} · ${r.type === "whatsapp" ? "WhatsApp (" + (Messages.TYPES[r.msg] || "") + ")" : r.type}</li>`).join("")}</ul></details>` : ""}
+      ${(e.relances || []).length ? `<details><summary>${e.relances.length} relance(s)</summary><ul class="rel">${e.relances.map((r) => `<li>${U.fmtDateTime(r.le)} · ${U.esc(r.par)} · ${r.type === "whatsapp" ? "WhatsApp (" + (Messages.TYPES[r.msg] || "") + ")" : r.type === "sms" ? "SMS (" + (Messages.TYPES[r.msg] || "") + ")" : r.type}</li>`).join("")}</ul></details>` : ""}
       ${e.statut === STATUT.EN_COURS ? `<div class="acts">
           <button class="btn wa" data-act="wa" data-id="${e.id}" ${U.phone(e.p) ? "" : "disabled"}>${ICON.wa}<span>WhatsApp</span></button>
           <button class="btn" data-act="appel" data-id="${e.id}" ${U.phone(e.p) ? "" : "disabled"}>${ICON.tel}<span>Appeler</span></button>
@@ -631,6 +694,7 @@ class EngageApp {
         <div class="tile good"><span>Récupéré grâce aux engagements</span><b>${U.money(s.total)}</b><small>dont ${U.money(s.guichet)} versés au guichet · ${s.soldes} soldé(s)</small></div>
         <div class="tile bad"><span>En retard</span><b>${s.retard}</b><small>${U.money(s.montantRetard)} · ${s.nonTenus} non tenu(s)</small></div>
         <div class="tile"><span>Attendu sous 7 jours</span><b>${U.money(s.montantSemaine)}</b><small>dont ${U.money(s.montantJour)} aujourd'hui</small></div>
+        <div class="tile"><span>Pénalités de fraude</span><b>${U.money(s.pen.montantPaye)}</b><small>${s.pen.payees}/${s.pen.n} payée(s) · ${U.money(s.pen.montantAttente)} en attente</small></div>
         <div class="tile"><span>Notés ces 7 derniers jours</span><b>${s.crees7j}</b><small>engagements</small></div>
       </div>
       ${agents.length ? `<h4>Par agent</h4><table class="tbl"><tr><th>Agent</th><th>Notés</th><th>Soldés</th><th>Non tenus</th><th>Récupéré</th></tr>

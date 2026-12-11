@@ -192,3 +192,4 @@ textarea { resize: vertical; font-size: 14px; }
 .tbl.small td small { color: var(--muted); font-size: 12px; }
 .tbl tr.echue td:nth-child(2) { color: var(--retard); font-weight: 700; }
 .client-box + .banner, .sheet-body .banner { margin-top: 10px; }
+.tag.tel { background: #E3F2FD; color: #1565C0; font-weight: 600; }

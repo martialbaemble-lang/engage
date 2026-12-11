@@ -77,14 +77,30 @@ const U = (() => {
     return String(s || "").toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
   }
 
-  /** Normalise un numéro camerounais en 237XXXXXXXXX, ou "" si invalide. */
-  function phone(p) {
-    let d = String(p || "").replace(/\D/g, "");
-    if (d.startsWith("00237")) d = d.slice(2);
-    if (d.length === 9 && d.startsWith("6")) d = "237" + d;
-    if (d.length === 12 && d.startsWith("2376")) return d;
-    return "";
+  /** Tous les numéros camerounais valides d'une cellule (ex. « 677…/699… »), au format 237XXXXXXXXX. */
+  function phones(p) {
+    const out = [];
+    const norm1 = (d) => {
+      if (d.startsWith("00237")) d = d.slice(2);
+      if (d.length === 9 && d.startsWith("6")) d = "237" + d;
+      return d.length === 12 && d.startsWith("2376") ? d : "";
+    };
+    const txt = String(p || "");
+    for (const part of txt.split(/[\/;,|]|\s(?=(?:\+?237)?\s?6\d{2}\s?\d{2})/)) {
+      const n = norm1(part.replace(/\D/g, ""));
+      if (n) out.push(n);
+    }
+    if (!out.length) { // chiffres collés : on découpe
+      let d = txt.replace(/\D/g, "");
+      while (d.length >= 9) {
+        const m = d.match(/^(?:00237|237)?(6\d{8})/);
+        if (m) { out.push("237" + m[1]); d = d.slice(m[0].length); } else d = d.slice(1);
+      }
+    }
+    return [...new Set(out)];
   }
+  /** Premier numéro camerounais valide, au format 237XXXXXXXXX, ou "" si aucun. */
+  function phone(p) { return phones(p)[0] || ""; }
   /** "237677607216" -> "677 60 72 16" */
   function phoneDisplay(p) {
     const d = phone(p);
@@ -95,6 +111,10 @@ const U = (() => {
   function waLink(p, text) {
     const d = phone(p);
     return d ? `https://wa.me/${d}?text=${encodeURIComponent(text)}` : "";
+  }
+  function smsLink(p, text) {
+    const d = phone(p);
+    return d ? `sms:+${d}?body=${encodeURIComponent(text)}` : "";
   }
   function telLink(p) {
     const d = phone(p);
@@ -120,5 +140,5 @@ const U = (() => {
   }
 
   return { todayISO, parseISO, addDays, diffDays, endOfMonth, fmtDate, fmtDateLong, fmtDateTime, relDay,
-           money, toNumber, norm, esc, title, phone, phoneDisplay, waLink, telLink, uid, hash, loadScript };
+           money, toNumber, norm, esc, title, phone, phones, phoneDisplay, waLink, smsLink, telLink, uid, hash, loadScript };
 })();
