@@ -28,6 +28,26 @@ const DEFAULT_CONFIG = {
   }
 };
 
+/** Petit stockage local (IndexedDB) : garde la liste des clients sur l'appareil. */
+const IDB = {
+  _db: null,
+  open() {
+    return (this._db ||= new Promise((ok, ko) => {
+      const r = indexedDB.open("engage", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("kv");
+      r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error);
+    }));
+  },
+  async get(k) {
+    try { const db = await this.open(); return await new Promise((ok) => { const q = db.transaction("kv").objectStore("kv").get(k); q.onsuccess = () => ok(q.result ?? null); q.onerror = () => ok(null); }); }
+    catch { return null; }
+  },
+  async set(k, v) {
+    try { const db = await this.open(); return await new Promise((ok) => { const tx = db.transaction("kv", "readwrite"); tx.objectStore("kv").put(v, k); tx.oncomplete = () => ok(true); tx.onerror = () => ok(false); }); }
+    catch { return false; }
+  }
+};
+
 class Store {
   constructor() {
     this.user = null;          // { uid, code, nom, role }
@@ -176,8 +196,11 @@ class FirebaseStore extends Store {
   secret(pin) { return "pin-" + pin + "-engage"; } // Firebase exige au moins 6 caractères
 
   async init() {
-    for (const f of ["firebase-app-compat.js", "firebase-auth-compat.js", "firebase-firestore-compat.js"])
-      await U.loadScript(FirebaseStore.SDK + f);
+    const cache = IDB.get("snapshot"); // lu pendant le chargement des scripts
+    await U.loadScript(FirebaseStore.SDK + "firebase-app-compat.js");
+    await Promise.all(["firebase-auth-compat.js", "firebase-firestore-compat.js"].map((f) => U.loadScript(FirebaseStore.SDK + f)));
+    const snap = await cache;
+    if (snap && snap.meta && Array.isArray(snap.rows)) { this.clients = snap.rows.map(ClientCodec.fromRow); this.clientsMeta = snap.meta; }
     this.app = firebase.initializeApp(ENGAGE_CONFIG.FIREBASE_CONFIG);
     this.auth = firebase.auth();
     this.db = firebase.firestore();
@@ -187,15 +210,27 @@ class FirebaseStore extends Store {
   async restoreSession() {
     const fbUser = await new Promise((ok) => { const off = this.auth.onAuthStateChanged((u) => { off(); ok(u); }); });
     if (!fbUser) return null;
+    let cached = null;
+    try { cached = JSON.parse(localStorage.getItem("engage_profil") || "null"); } catch {}
+    if (cached && cached.uid === fbUser.uid) {
+      // Ouverture immédiate avec le profil mémorisé ; vérification du compte en arrière-plan
+      this.user = cached; this._subscribe();
+      this._loadProfile(fbUser, false).catch(async (e) => {
+        if (e.code === "ACCES") { await this.logout(); location.reload(); }
+      });
+      return this.user;
+    }
     try { return await this._loadProfile(fbUser); } catch { await this.auth.signOut(); return null; }
   }
-  async _loadProfile(fbUser) {
+  async _loadProfile(fbUser, abonner = true) {
     const snap = await this.db.collection("agents").doc(fbUser.uid).get();
-    if (!snap.exists) throw new Error("Compte inconnu. Demandez à l'administrateur de vous créer un accès.");
+    const refus = (m) => { const e = new Error(m); e.code = "ACCES"; return e; };
+    if (!snap.exists) throw refus("Compte inconnu. Demandez à l'administrateur de vous créer un accès.");
     const a = snap.data();
-    if (!a.actif) throw new Error("Ce compte est désactivé.");
+    if (!a.actif) throw refus("Ce compte est désactivé.");
     this.user = { uid: fbUser.uid, code: a.code, nom: a.nom, role: a.role };
-    this._subscribe();
+    localStorage.setItem("engage_profil", JSON.stringify(this.user));
+    if (abonner) this._subscribe();
     return this.user;
   }
   async login(code, pin) {
@@ -227,6 +262,7 @@ class FirebaseStore extends Store {
   }
   async logout() {
     (this._unsubs || []).forEach((f) => f()); this._unsubs = [];
+    localStorage.removeItem("engage_profil");
     await this.auth.signOut(); this.user = null;
   }
 
@@ -241,11 +277,13 @@ class FirebaseStore extends Store {
       this.db.collection("snapshot").doc("meta").onSnapshot(async (ds) => {
         const meta = ds.exists ? ds.data() : null;
         if (!meta) { this.clients = []; this.clientsMeta = null; this.emit("clients"); return; }
-        if (this.clientsMeta && this.clientsMeta.version === meta.version && this.clients.length) return;
+        if (this.clientsMeta && this.clientsMeta.version === meta.version && this.clients.length) return; // déjà à jour sur l'appareil
         const parts = await Promise.all(Array.from({ length: meta.parts }, (_, i) =>
           this.db.collection("snapshot").doc("part_" + i).get()));
-        this.clients = parts.flatMap((p) => (p.exists ? JSON.parse(p.data().rows) : [])).map(ClientCodec.fromRow);
+        const rows = parts.flatMap((p) => (p.exists ? JSON.parse(p.data().rows) : []));
+        this.clients = rows.map(ClientCodec.fromRow);
         this.clientsMeta = meta;
+        IDB.set("snapshot", { meta, rows });
         this.emit("clients");
       }, (err) => this.emit("error", err)),
       this.db.collection("config").doc("app").onSnapshot((ds) => {
@@ -270,6 +308,7 @@ class FirebaseStore extends Store {
     const version = U.uid();
     await col.doc("meta").set({ ...meta, parts: parts.length, version });
     this.clients = clients; this.clientsMeta = { ...meta, parts: parts.length, version };
+    IDB.set("snapshot", { meta: this.clientsMeta, rows });
     this.emit("clients");
   }
   _clean(e) { const { id, ...rest } = e; return JSON.parse(JSON.stringify(rest)); }
