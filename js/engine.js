@@ -198,7 +198,10 @@ const ImportService = {
     if (!c) return { total: e.detteInitiale || 0, methode: "sorti" };
     if (Array.isArray(e.factures) && e.factures.length && Array.isArray(c.i)) {
       const now = new Map(c.i.map((x) => [String(x[0]), x[1]]));
-      const total = e.factures.reduce((s, [no, amt]) => s + Math.max(0, amt - (now.has(String(no)) ? now.get(String(no)) : 0)), 0);
+      const total = e.factures.reduce((s, f) => {
+        const no = String(Array.isArray(f) ? f[0] : f.n), amt = Array.isArray(f) ? f[1] : f.a;
+        return s + Math.max(0, amt - (now.has(no) ? now.get(no) : 0));
+      }, 0);
       return { total, methode: "factures" };
     }
     return { total: Math.max(0, (e.detteInitiale || 0) - c.a), methode: "dette" };

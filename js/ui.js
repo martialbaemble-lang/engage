@@ -513,7 +513,7 @@ class EngageApp {
       id: U.uid(), s: c.s, n: c.n, p: tel, z: c.z || "", detteInitiale: c.a, verseGuichet: Math.round(U.toNumber(document.getElementById("f-v").value)),
       detteActuelle: c.a, tranches: tr.map((t) => ({ id: U.uid(), date: t.date, montant: t.montant, statut: "attente" })),
       statut: STATUT.EN_COURS, note: document.getElementById("f-note").value.trim(), relances: [],
-      factures: Array.isArray(c.i) ? c.i.map((x) => [String(x[0]), x[1]]) : null,
+      factures: Array.isArray(c.i) ? c.i.map((x) => ({ n: String(x[0]), a: x[1] })) : null, // objets : Firestore refuse les listes de listes
       creePar: { uid: this.store.user.uid, nom: this.store.user.nom }, creeLe: now, majLe: now, manuel: !!c.manuel
     };
     const remplacer = document.getElementById("f-remplacer")?.checked;

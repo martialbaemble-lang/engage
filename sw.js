@@ -1,5 +1,5 @@
 /* Engagé — fonctionnement hors connexion (cache de l'application) */
-const CACHE = "engage-v1.2.0";
+const CACHE = "engage-v1.2.1";
 const FILES = ["./", "index.html", "css/style.css", "js/config.js", "js/util.js", "js/store.js", "js/engine.js", "js/ui.js", "js/app.js",
   "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "vendor/xlsx.full.min.js"];
 
