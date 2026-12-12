@@ -3,6 +3,7 @@ rules_version = '2';
 // - Seuls les agents actifs (créés par l'administrateur) lisent et écrivent.
 // - Seul l'administrateur (code 00) gère les agents, le fichier des impayés,
 //   les messages et l'historique des imports.
+// - Aucun accès sans connexion (vérifié : une lecture anonyme est refusée).
 service cloud.firestore {
   match /databases/{db}/documents {
     function signedIn() { return request.auth != null; }
@@ -33,6 +34,19 @@ service cloud.firestore {
         && request.resource.data.tranches is list
         && request.resource.data.tranches.size() <= 12;
       allow delete: if isAdmin();
+    }
+    // Engagements « à compléter » (numéro noté pendant la file d'attente)
+    match /acompleter/{id} {
+      allow read, delete: if isAgent();
+      allow create, update: if isAgent()
+        && request.resource.data.s is string && request.resource.data.s.size() <= 20
+        && request.resource.data.par.uid == request.auth.uid;
+    }
+    // Jetons de notification : chaque agent écrit seulement le sien ; l'administrateur voit la liste.
+    // La tâche GitHub lit ces jetons avec un compte de service (hors règles).
+    match /tokens/{uid} {
+      allow read: if isAdmin() || (isAgent() && request.auth.uid == uid);
+      allow write: if isAgent() && request.auth.uid == uid;
     }
     // Tout le reste est fermé
     match /{other=**} { allow read, write: if false; }

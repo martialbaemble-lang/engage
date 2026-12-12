@@ -27,6 +27,9 @@ window.ENGAGE_CONFIG = {
   // Domaine technique des comptes (aucun e-mail n'est jamais envoyé).
   AUTH_SUFFIX: "@engage-eseka.example.com",
 
+  // Clé publique Web Push (notifications). Peut aussi être collée dans Admin > Notifications.
+  VAPID_KEY: "",
+
   // Version affichée et utilisée pour le cache hors connexion.
-  VERSION: "1.4.0"
+  VERSION: "1.5.0"
 };

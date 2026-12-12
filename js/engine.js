@@ -376,3 +376,112 @@ const ExportService = {
     XLSX.writeFile(wb, `Engagements ${U.fmtDateLong(U.todayISO()).replace(/\//g, "-")}.xlsx`);
   }
 };
+
+/* ---------------------------------------------------------
+   v1.5 — relance en série, résumé du matin, résultats
+   --------------------------------------------------------- */
+const Serie = {
+  ORDRE: { retard: 0, jour: 1, rappel: 2 },
+  /**
+   * File de la relance en série : clients en retard, échéance aujourd'hui, rappel J-2,
+   * avec un numéro valide. Par défaut, on saute ceux déjà relancés aujourd'hui.
+   */
+  file(engagements, today = U.todayISO(), { inclureDejaRelances = false } = {}) {
+    const out = [];
+    for (const e of engagements) {
+      const b = EngagementRules.bucket(e, today);
+      if (!(b in this.ORDRE) || !U.phone(e.p)) continue;
+      if (!inclureDejaRelances && EngagementRules.relancesDuJour(e, today).length) continue;
+      out.push({ id: e.id, b });
+    }
+    const date = (id) => EngagementRules.focus(engagements.find((x) => x.id === id)).date;
+    return out.sort((a, b) => this.ORDRE[a.b] - this.ORDRE[b.b] || date(a.id).localeCompare(date(b.id))).map((x) => x.id);
+  }
+};
+
+/** Résumé envoyé chaque matin en notification (même calcul dans l'appli et dans la tâche GitHub). */
+const Digest = {
+  calc(engagements, today = U.todayISO()) {
+    const d = { retard: 0, jour: 0, rappel: 0, demain: 0, montantJour: 0, montantDemain: 0, nonTenusHier: [], sansNumero: 0 };
+    const hier = U.addDays(today, -1), demain = U.addDays(today, 1);
+    for (const e of engagements) {
+      if (e.statut !== STATUT.EN_COURS) continue;
+      const t = EngagementRules.focus(e); if (!t) continue;
+      const b = EngagementRules.bucket(e, today);
+      if (b === "retard") d.retard++;
+      if (b === "jour") { d.jour++; d.montantJour += t.montant; }
+      if (b === "rappel") d.rappel++;
+      if (t.date === demain) { d.demain++; d.montantDemain += t.montant; }
+      if (t.date === hier) d.nonTenusHier.push({ id: e.id, s: e.s, n: e.n, montant: t.montant });
+      if ((b === "retard" || b === "jour" || b === "rappel") && !U.phone(e.p)) d.sansNumero++;
+    }
+    d.relances = d.retard + d.jour + d.rappel;
+    return d;
+  },
+  /** Textes des notifications : { agent, admin|null } */
+  textes(d) {
+    const pl = (n, s, p) => `${n} ${n > 1 ? p : s}`;
+    const morceaux = [];
+    if (d.retard) morceaux.push(pl(d.retard, "en retard", "en retard"));
+    if (d.jour) morceaux.push(`${d.jour} aujourd'hui (${U.money(d.montantJour)})`);
+    if (d.rappel) morceaux.push(pl(d.rappel, "rappel avant échéance", "rappels avant échéance"));
+    const agent = d.relances || d.demain ? {
+      title: d.relances ? `${pl(d.relances, "relance", "relances")} aujourd'hui` : "Aucune relance aujourd'hui",
+      body: [morceaux.join(", "), d.demain ? `Demain : ${pl(d.demain, "échéance", "échéances")} (${U.money(d.montantDemain)})` : ""].filter(Boolean).join(". ")
+        + ". Appuyez pour ouvrir la liste."
+    } : null;
+    const n = d.nonTenusHier.length;
+    const admin = n ? {
+      title: `${pl(n, "promesse non tenue", "promesses non tenues")} hier`,
+      body: d.nonTenusHier.slice(0, 3).map((x) => U.title(x.n)).join(", ") + (n > 3 ? ` et ${n - 3} autre(s)` : "")
+        + " : à traiter en coupure si rien n'est arrivé."
+    } : null;
+    return { agent, admin };
+  }
+};
+
+/** Résultats pour la hiérarchie : ce qui est récupéré, par semaine et par mois. */
+const Resultats = {
+  /** Lundi de la semaine d'une date. */
+  lundi(iso) { const d = U.parseISO(iso); return U.addDays(iso, -((d.getDay() + 6) % 7)); },
+  calc(engagements, today = U.todayISO(), nbSemaines = 8) {
+    const mois = today.slice(0, 7);
+    const debut = U.addDays(this.lundi(today), -7 * (nbSemaines - 1));
+    const semaines = Array.from({ length: nbSemaines }, (_, i) => ({ du: U.addDays(debut, 7 * i), montant: 0 }));
+    const r = { mois: 0, moisGuichet: 0, soldes: 0, nonTenus: 0, semaines, tranchesATemps: 0, tranchesPayees: 0 };
+    const ajouter = (iso, m) => {
+      if (!iso || !m) return;
+      if (iso.slice(0, 7) === mois) r.mois += m;
+      const i = Math.floor(U.diffDays(debut, iso) / 7);
+      if (i >= 0 && i < nbSemaines) semaines[i].montant += m;
+    };
+    for (const e of engagements) {
+      if (e.statut === STATUT.ANNULE) continue;
+      const cree = e.creeLe ? U.todayISO(new Date(e.creeLe)) : "";
+      if (e.verseGuichet) { ajouter(cree, e.verseGuichet); if (cree.slice(0, 7) === mois) r.moisGuichet += e.verseGuichet; }
+      for (const t of e.tranches || []) {
+        if (t.statut !== "paye") continue;
+        const le = t.payeLe ? U.todayISO(new Date(t.payeLe)) : t.date;
+        ajouter(le, t.montant);
+        r.tranchesPayees++;
+        if (le <= t.date) r.tranchesATemps++;
+      }
+      if (e.statut === STATUT.SOLDE) r.soldes++;
+      if (e.statut === STATUT.NON_TENU) r.nonTenus++;
+    }
+    const fini = r.soldes + r.nonTenus;
+    r.tauxTenus = fini ? Math.round((100 * r.soldes) / fini) : null;
+    r.tauxATemps = r.tranchesPayees ? Math.round((100 * r.tranchesATemps) / r.tranchesPayees) : null;
+    r.max = Math.max(1, ...semaines.map((s) => s.montant));
+    return r;
+  }
+};
+
+/** Recherche exacte d'un client par numéro de contrat (saisie au guichet). */
+ClientSearch.prototype.parContrat = function (q) {
+  const d = String(q || "").replace(/\D/g, "");
+  if (!d) return { exact: null, debut: [] };
+  const exact = this.items.find((it) => it.c.s === d)?.c || null;
+  const debut = this.items.filter((it) => it.c.s.startsWith(d)).slice(0, 30).map((it) => it.c);
+  return { exact, debut };
+};

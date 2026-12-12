@@ -2,17 +2,21 @@
 
 **Engagé** est une petite application Android (application web installable) pour le **recouvrement** à l'agence d'Eseka.
 
-Quand un client en impayé passe au guichet sans pouvoir tout régler, on note **son engagement** en quelques secondes : on tape le début de son nom, on choisit la date (ou un échéancier) et le montant promis. Chaque engagement est ensuite **visible par tous les agents**. Le jour venu, ils savent quels clients relancer en priorité.
+Quand un client en impayé passe au guichet sans pouvoir tout régler, on note **son engagement** en moins de 10 secondes : on tape son numéro de contrat, le montant versé, un appui sur la date, Enregistrer. Chaque engagement est ensuite **visible par tous les agents**. Le jour venu, ils savent quels clients relancer en priorité.
 
 ## Ce que fait l'application
 
 | Écran | Rôle |
 |---|---|
-| **Relances** | Ce qu'il faut faire aujourd'hui : *en retard* (priorité, coupure), *échéance aujourd'hui*, *rappel J-2*, puis le reste de la semaine. WhatsApp ou appel en un appui. |
-| **+ Engagement** | Recherche du client par nom, contrat ou compteur. Montant versé au guichet, échéancier en 1 à 4 fois, raccourcis de date. Envoi de la confirmation WhatsApp avec l'avertissement de coupure. |
+| **Relances** | Ce qu'il faut faire aujourd'hui : *en retard* (priorité, coupure), *échéance aujourd'hui*, *rappel J-2*, puis le reste de la semaine. **Relancer en série** : un appui par client, message WhatsApp déjà écrit. Bouton **Payé**. Liste **À compléter**. |
+| **+ Engagement** | Clavier chiffré : on tape le **numéro de contrat**, la fiche s'ouvre avec nom, dette et téléphone. Montant versé, date en un appui (**+3 jours, +7 jours, fin du mois**), reste calculé. File d'attente longue : **noter juste le numéro** et compléter plus tard. Options (pénalité, échéancier, note) repliées. |
 | **Clients** | Fiche client : dette du fichier, téléphone, historique des engagements, nombre d'engagements tenus. |
-| **Bilan** | Engagements en cours, taux de respect, montant récupéré, retards, tableau par agent, export Excel. |
-| **Admin** | Import du fichier Excel des impayés du jour, comptes des agents (code + PIN), textes des messages WhatsApp. |
+| **Bilan** | En tête, pour la hiérarchie : **récupéré ce mois** grâce aux engagements, **part des promesses tenues**, récupéré par semaine sur 8 semaines, bouton **Partager**. Puis le détail : en cours, retards, tableau par agent, export Excel. |
+| **Admin** | Import du fichier Excel des impayés du jour, comptes des agents (code + PIN), textes des messages WhatsApp, **notifications du matin**. |
+
+**Notifications du matin** (7 h 30) : chaque agent reçoit sur son téléphone les relances du jour et les échéances de demain ; un appui ouvre la liste. L'administrateur reçoit en plus les promesses non tenues la veille (clients à traiter en coupure).
+
+**Import automatique** : un petit programme sur le PC du bureau envoie chaque nouvel export à Engagé dès qu'il arrive (voir plus bas).
 
 **Mise à jour automatique** : à chaque import du fichier *actual unpaid csc Eseka*,
 - un client **absent du fichier** a tout payé : son engagement passe en **soldé** ;
@@ -47,12 +51,32 @@ Si le classeur contient plusieurs feuilles au bon modèle, l'application demande
 
 Ouvrir **https://engage-4a66c.web.app** dans **Chrome**, puis menu **⋮ > Ajouter à l'écran d'accueil** (ou **Installer l'application**). L'icône *Engagé* apparaît comme une vraie appli.
 
+## Notifications du matin (une seule fois, gratuit)
+
+L'envoi est fait chaque matin par GitHub (gratuit), sans ordinateur allumé et sans formule payante Firebase.
+
+1. Console Firebase > **Paramètres du projet > Cloud Messaging > Configuration Web > Certificats Web Push > Générer une paire de clés**. Copier la clé affichée (elle est publique).
+2. Dans Engagé : **Admin > 4. Notifications du matin**, coller la clé, **Enregistrer**.
+3. Console Firebase > **Paramètres du projet > Comptes de service > Générer une nouvelle clé privée**. Un fichier `.json` est téléchargé. **Ne l'envoyer à personne.**
+4. GitHub, dépôt `engage` > **Settings > Secrets and variables > Actions > New repository secret** : nom `FIREBASE_SERVICE_ACCOUNT`, valeur = tout le contenu du fichier `.json`. Enregistrer, puis supprimer le fichier du PC.
+5. GitHub > onglet **Actions > Notifications du matin > Run workflow** pour un essai immédiat.
+6. Sur chaque téléphone (application installée depuis Chrome) : bandeau **Activer les notifications** sur l'écran Relances.
+
+> GitHub peut lancer l'envoi avec quelques minutes de retard. Sur un dépôt public sans aucune modification pendant 60 jours, GitHub met la tâche en pause : il suffit de la réactiver dans l'onglet Actions.
+
+Essai sans rien envoyer : `ENGAGE_DATE=2026-12-15 node outils/notifications/envoyer.js --essai --donnees outils/notifications/exemple.json`
+
+## Import automatique (PC du bureau)
+
+Dossier `outils/import-auto` (voir `LISEZMOI.txt`). Il faut Node.js sur le PC. Double-cliquer sur `installer.bat`, indiquer le dossier où arrive l'export, l'agence et le PIN administrateur (le PIN n'est pas gardé). Ensuite, à chaque nouvel export `UNPAID_FOR_DIVISION…`, la base est mise à jour toute seule, exactement comme le bouton *Mettre à jour la base*. Journal : `%APPDATA%\Engage\import.log`.
+
 ## Sécurité
 
 - Accès seulement avec un **code agent + PIN**. Les comptes sont créés par l'administrateur, et un agent désactivé n'a plus accès.
 - Les règles Firestore refusent tout accès à quelqu'un qui n'est pas un agent actif. Seul l'administrateur peut importer le fichier ou gérer les agents.
 - **Aucune donnée client dans ce dépôt GitHub** : les données vivent dans Firebase (mode partagé) ou dans le navigateur (mode démo).
-- Les messages WhatsApp partent du téléphone de l'agent : rien n'est envoyé automatiquement.
+- Les messages WhatsApp partent du téléphone de l'agent, avec son numéro : la relance en série ouvre WhatsApp client par client, et l'agent appuie sur Envoyer. Aucun outil non officiel d'envoi automatique (risque de blocage du numéro).
+- Les jetons de notification et la liste « À compléter » sont protégés par les mêmes règles. La clé du compte de service reste dans les secrets GitHub, jamais dans le code.
 
 ## Structure du code
 
@@ -68,7 +92,11 @@ js/app.js             démarrage
 sw.js                 fonctionnement hors connexion
 vendor/xlsx...        lecture des fichiers Excel (SheetJS, licence Apache 2.0)
 firestore.rules       règles de sécurité Firebase
+outils/commun/        accès Firestore sans dépendance, chargement des règles de l'appli dans Node
+outils/notifications/ résumé du matin (lancé par .github/workflows/notifications.yml)
+outils/import-auto/   import automatique depuis le PC du bureau
+tests/                essais (interface : npm install jsdom@24 ; import : sans dépendance)
 docs/                 dossier technique
 ```
 
-Version 1.0.0, décembre 2026. Projet de Martial (agence d'Eseka).
+Version 1.5.0, décembre 2026. Projet de Martial (agence d'Eseka).

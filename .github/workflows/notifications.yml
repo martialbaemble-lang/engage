@@ -1,0 +1,25 @@
+# Engagé — résumé du matin sur les téléphones des agents.
+# Tous les jours à 7 h 30, heure de Douala (6 h 30 UTC). GitHub peut avoir quelques minutes de retard.
+# Prérequis : le secret FIREBASE_SERVICE_ACCOUNT (voir README, « Notifications du matin »).
+name: Notifications du matin
+on:
+  schedule:
+    - cron: "30 6 * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  envoyer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: Africa/Douala
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Envoyer le résumé du matin
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: node outils/notifications/envoyer.js

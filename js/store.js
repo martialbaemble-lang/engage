@@ -54,6 +54,7 @@ class Store {
     this.clients = [];         // instantané des impayés (liste de clients)
     this.clientsMeta = null;   // { count, importedAt, importedBy, fileName }
     this.engagements = [];     // tous les engagements
+    this.drafts = [];          // engagements « à compléter » (numéro noté pendant la file d'attente)
     this.config = structuredClone(DEFAULT_CONFIG);
     this._listeners = {};
   }
@@ -79,6 +80,9 @@ class Store {
   async restoreSession() { return null; }
   async login() { throw new Error("non implémenté"); }
   async logout() {}
+  /** Notifications du matin : non disponibles par défaut (mode démo). */
+  get notifPossible() { return false; }
+  async enableNotifications() { throw new Error("Notifications disponibles seulement avec la base partagée."); }
 }
 
 /* ---------------------------------------------------------
@@ -95,13 +99,14 @@ class LocalStore extends Store {
     window.addEventListener("storage", (e) => {
       if (!e.key || !e.key.startsWith("engage_")) return;
       this._loadAll();
-      this.emit("engagements"); this.emit("clients"); this.emit("config");
+      this.emit("engagements"); this.emit("clients"); this.emit("config"); this.emit("drafts");
     });
   }
   _loadAll() {
     this.clients = this._get("clients", []).map(ClientCodec.fromRow);
     this.clientsMeta = this._get("clientsMeta", null);
     this.engagements = this._get("engagements", []);
+    this.drafts = this._get("drafts", []);
     this.mergeConfig(this._get("config", null));
   }
   _agents() { return this._get("agents", []); }
@@ -157,6 +162,14 @@ class LocalStore extends Store {
     if (!e) return;
     e.relances = [...(e.relances || []), r];
     await this.saveEngagement(e);
+  }
+  async saveDraft(d) {
+    const l = this._get("drafts", []).filter((x) => x.id !== d.id); l.push(d);
+    this._set("drafts", l); this.drafts = l; this.emit("drafts");
+  }
+  async deleteDraft(id) {
+    const l = this._get("drafts", []).filter((x) => x.id !== id);
+    this._set("drafts", l); this.drafts = l; this.emit("drafts");
   }
   async listAgents() { return this._agents().map(({ pin, ...a }) => a); }
   async createAgent(code, nom, pin) {
@@ -289,7 +302,11 @@ class FirebaseStore extends Store {
       this.db.collection("config").doc("app").onSnapshot((ds) => {
         this.mergeConfig(ds.exists ? ds.data() : null);
         this.emit("config");
-      })
+      }),
+      this.db.collection("acompleter").onSnapshot((qs) => {
+        this.drafts = qs.docs.map((d) => ({ ...d.data(), id: d.id }));
+        this.emit("drafts");
+      }, () => {})
     ];
   }
 
@@ -323,6 +340,37 @@ class FirebaseStore extends Store {
   async addRelance(id, r) {
     await this.db.collection("engagements").doc(id).update({ relances: firebase.firestore.FieldValue.arrayUnion(r) });
   }
+  async saveDraft(d) { await this.db.collection("acompleter").doc(d.id).set(this._clean(d)); }
+  async deleteDraft(id) { await this.db.collection("acompleter").doc(id).delete(); }
+
+  /* ---- Notifications du matin (Firebase Cloud Messaging, envoi par la tâche GitHub) ---- */
+  get notifPossible() { return "Notification" in window && "serviceWorker" in navigator && "PushManager" in window; }
+  /** Demande l'autorisation, récupère le jeton de l'appareil et l'enregistre (un jeton par agent). */
+  async enableNotifications(vapidKey, { demander = true } = {}) {
+    if (!this.notifPossible) throw new Error("Ce navigateur ne reçoit pas les notifications. Utilisez Chrome sur Android, appli installée.");
+    if (!vapidKey) throw new Error("Réglage incomplet : l'administrateur doit coller la clé Web Push dans Admin.");
+    const perm = demander ? await Notification.requestPermission() : Notification.permission;
+    if (perm !== "granted") throw new Error(perm === "denied" ? "Notifications bloquées : autorisez-les dans les réglages de Chrome pour ce site." : "Notifications non autorisées.");
+    await U.loadScript(FirebaseStore.SDK + "firebase-messaging-compat.js");
+    if (firebase.messaging.isSupported && !(await firebase.messaging.isSupported())) throw new Error("Ce navigateur ne reçoit pas les notifications.");
+    const reg = await navigator.serviceWorker.ready;
+    const token = await firebase.messaging().getToken({ vapidKey, serviceWorkerRegistration: reg });
+    if (!token) throw new Error("Jeton de notification introuvable. Réessayez.");
+    await this.db.collection("tokens").doc(this.user.uid).set({ token, nom: this.user.nom, code: this.user.code, role: this.user.role,
+      majLe: new Date().toISOString(), appareil: navigator.userAgent.slice(0, 120) });
+    localStorage.setItem("engage_notif", "1");
+    return token;
+  }
+  async listTokens() {
+    const qs = await this.db.collection("tokens").get();
+    return qs.docs.map((d) => ({ uid: d.id, ...d.data() }));
+  }
+  async disableNotifications() {
+    try { await U.loadScript(FirebaseStore.SDK + "firebase-messaging-compat.js"); await firebase.messaging().deleteToken(); } catch {}
+    await this.db.collection("tokens").doc(this.user.uid).delete().catch(() => {});
+    localStorage.removeItem("engage_notif");
+  }
+
   async listAgents() {
     const qs = await this.db.collection("agents").get();
     return qs.docs.map((d) => ({ uid: d.id, ...d.data() }));

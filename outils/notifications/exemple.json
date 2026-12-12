@@ -1,0 +1,23 @@
+{
+  "_note": "Données fictives pour essayer l'envoi sans rien envoyer : ENGAGE_DATE=2026-12-15 node envoyer.js --essai --donnees exemple.json",
+  "agents": [
+    { "id": "u-admin", "nom": "Administrateur", "role": "admin", "actif": true },
+    { "id": "u-a1", "nom": "Agent 01", "role": "agent", "actif": true },
+    { "id": "u-a2", "nom": "Agent 02", "role": "agent", "actif": false }
+  ],
+  "tokens": [
+    { "id": "u-admin", "token": "jeton-fictif-admin" },
+    { "id": "u-a1", "token": "jeton-fictif-1" },
+    { "id": "u-a2", "token": "jeton-fictif-2" }
+  ],
+  "engagements": [
+    { "id": "e1", "s": "100000001", "n": "CLIENT TEST UN", "p": "237600000001", "statut": "en_cours", "relances": [],
+      "tranches": [{ "id": "t1", "date": "2026-12-14", "montant": 15000, "statut": "attente" }] },
+    { "id": "e2", "s": "100000002", "n": "CLIENT TEST DEUX", "p": "237600000002", "statut": "en_cours", "relances": [],
+      "tranches": [{ "id": "t2", "date": "2026-12-15", "montant": 8000, "statut": "attente" }] },
+    { "id": "e3", "s": "100000003", "n": "CLIENT TEST TROIS", "p": "", "statut": "en_cours", "relances": [],
+      "tranches": [{ "id": "t3", "date": "2026-12-16", "montant": 12000, "statut": "attente" }] },
+    { "id": "e4", "s": "100000004", "n": "CLIENT TEST QUATRE", "p": "237600000004", "statut": "solde", "relances": [],
+      "tranches": [{ "id": "t4", "date": "2026-12-14", "montant": 5000, "statut": "paye" }] }
+  ]
+}

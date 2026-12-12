@@ -1,0 +1,24 @@
+Engagé — import automatique du fichier des impayés (PC du bureau)
+
+À quoi ça sert
+  Dès que l'export UNPAID_FOR_DIVISION… arrive dans le dossier choisi, la base
+  d'Engagé est mise à jour toute seule : clients, paiements détectés, engagements soldés.
+  Plus besoin d'ouvrir l'écran Admin pour importer.
+
+Installation (une seule fois, 5 minutes)
+  1. Node.js doit être installé (version LTS, https://nodejs.org).
+  2. Décompressez ce dossier où vous voulez (par exemple Documents\Engage).
+  3. Double-cliquez sur installer.bat :
+       - dossier où arrive l'export (Entrée pour garder Téléchargements),
+       - agence (Entrée pour CSC_ESEKA),
+       - PIN administrateur (code 00). Il n'est pas enregistré.
+  4. C'est tout. Une fenêtre « Engage import » réduite tourne en bas de l'écran.
+
+Au quotidien
+  Rien à faire : téléchargez l'export comme d'habitude. Une minute après, la base est à jour.
+  Pour forcer un import tout de suite : importer-maintenant.bat
+  Journal : %APPDATA%\Engage\import.log
+  Pour arrêter : desinstaller.bat
+
+Si le PIN administrateur change : relancez installer.bat.
+Le PC doit être allumé, session ouverte, avec Internet.

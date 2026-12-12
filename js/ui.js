@@ -20,7 +20,9 @@ class EngageApp {
   constructor(store) {
     this.store = store;
     this.root = document.getElementById("app");
-    this.tab = "relances";
+    const qp = new URLSearchParams(location.search);
+    this.tab = ["relances", "clients", "bilan", "admin"].includes(qp.get("tab")) ? qp.get("tab") : "relances";
+    this._neMode = localStorage.getItem("engage_neMode") || "contrat"; // saisie au guichet : par n° de contrat ou par nom
     this.query = "";
     this.bilanFiltre = "en_cours";
     this.today = U.todayISO();
@@ -36,13 +38,21 @@ class EngageApp {
     this.store.on("engagements", () => this.refresh());
     this.store.on("clients", () => { this._search = null; this.refresh(); });
     this.store.on("config", () => {});
+    this.store.on("drafts", () => this.refresh());
     this.store.on("error", (e) => this.toast("Erreur de synchronisation : " + (e.code || e.message), "err"));
     window.addEventListener("online", () => this._renderNet());
     window.addEventListener("offline", () => this._renderNet());
     setInterval(() => { const t = U.todayISO(); if (t !== this.today) { this.today = t; this.refresh(); } }, 60000);
     const u = await this.store.restoreSession();
     u ? this.renderMain() : this.renderLogin();
+    if (u) this._rafraichirJeton();
   }
+  /** Le jeton de notification peut changer : on le renouvelle sans rien demander si l'agent les a déjà activées. */
+  _rafraichirJeton() {
+    if (!this.store.notifPossible || Notification.permission !== "granted" || localStorage.getItem("engage_notif") !== "1") return;
+    setTimeout(() => this.store.enableNotifications(this._vapid(), { demander: false }).catch(() => {}), 4000);
+  }
+  _vapid() { return this.store.config.vapidKey || ENGAGE_CONFIG.VAPID_KEY || ""; }
 
   _onClick(ev) {
     const el = ev.target.closest("[data-act]");
@@ -113,6 +123,7 @@ class EngageApp {
       await this.store.login(code, this.pin);
       localStorage.setItem("engage_lastCode", code);
       this.renderMain();
+      this._rafraichirJeton();
     } catch (e) {
       if ((e.code === "NO_ACCOUNT") || (e.code === "MAYBE_SETUP" && !(await this._adminExists()))) return this.renderLogin("setup");
       this.pin = "";
@@ -206,13 +217,19 @@ class EngageApp {
         ${open ? list.map((e) => this._card(e, key)).join("") : `<details><summary>Voir les ${list.length}</summary>${list.map((e) => this._card(e, key)).join("")}</details>`}
       </section>` : "";
     const vide = !g.retard.length && !g.jour.length && !g.rappel.length;
+    const file = Serie.file(this.store.engagements, this.today);
+    const aRelancer = g.retard.length + g.jour.length + g.rappel.length;
     return `
       ${this._fileBanner()}
+      ${this._notifBanner()}
       <div class="kpis">
         <div class="kpi retard"><b>${g.retard.length}</b><span>en retard</span></div>
         <div class="kpi jour"><b>${g.jour.length}</b><span>aujourd'hui</span></div>
         <div class="kpi rappel"><b>${g.rappel.length}</b><span>rappels J-2</span></div>
       </div>
+      ${file.length ? `<button class="btn wa block big serie-btn" data-act="serie">${ICON.wa}<span>Relancer en série · ${file.length} client${file.length > 1 ? "s" : ""}</span></button>`
+        : aRelancer ? `<p class="small ok-t center">✓ Tous les clients joignables ont été relancés aujourd'hui.</p>` : ""}
+      ${this._draftsSection()}
       ${sec("retard", "En retard : priorité", "Engagement non honoré. Dernier appel, puis « Non tenu » pour envoyer en coupure.", g.retard)}
       ${sec("jour", "Échéance aujourd'hui", "Ces clients doivent venir payer aujourd'hui.", g.jour)}
       ${sec("rappel", "Rappel à envoyer (J-2)", "Échéance dans 1 ou 2 jours : envoyez le rappel.", g.rappel)}
@@ -220,6 +237,142 @@ class EngageApp {
       ${sec("semaine", "Plus tard cette semaine", "Échéances dans 3 à 7 jours.", g.semaine, false)}
       <div class="spacer"></div>`;
   }
+  _notifBanner() {
+    if (!this.store.notifPossible || Notification.permission === "granted" || Notification.permission === "denied") return "";
+    if (localStorage.getItem("engage_notifPlusTard") === this.today) return "";
+    return `<div class="banner info">🔔 Recevoir chaque matin à 7h30 le nombre de relances du jour, même appli fermée.
+      <div class="row-btns tight"><button class="btn ghost" data-act="notifPlusTard">Plus tard</button><button class="btn primary" data-act="notifOn">Activer</button></div></div>`;
+  }
+  act_notifPlusTard() { localStorage.setItem("engage_notifPlusTard", this.today); this.renderView(); }
+  async act_notifOn() {
+    try {
+      await this.store.enableNotifications(this._vapid());
+      this.toast("Notifications activées : chaque matin vers 7h30.");
+    } catch (e) { this.toast(e.message, "err"); }
+    this.renderView();
+  }
+  async act_notifOff() {
+    await this.store.disableNotifications(); this.closeSheet(); this.toast("Notifications désactivées sur cet appareil.");
+  }
+
+  /* ---- « À compléter » : numéro noté pendant la file d'attente ---- */
+  _draftsSection() {
+    const l = [...(this.store.drafts || [])].sort((a, b) => a.le.localeCompare(b.le));
+    if (!l.length) return "";
+    return `<section class="grp acompleter">
+      <h2><span class="dot"></span>À compléter<b>${l.length}</b></h2>
+      <p class="aide">Numéros notés pendant la file d'attente. Complétez l'engagement dans un moment calme.</p>
+      ${l.map((d) => {
+        const c = this.store.clientMap().get(d.s);
+        return `<article class="card draft">
+          <div class="row1"><div class="who"><b>${U.esc(c ? U.title(c.n) : d.n ? U.title(d.n) : "Contrat " + d.s)}</b>
+            <small>Contrat ${U.esc(d.s)} · noté ${U.esc(U.fmtDateTime(d.le))} par ${U.esc(d.par?.nom || "?")}</small></div>
+            <div class="amt">${d.verse ? `<b>${U.money(d.verse)}</b><small>versé</small>` : c ? `<b>${U.money(c.a)}</b><small>dette</small>` : ""}</div></div>
+          ${d.note ? `<div class="tags"><span class="tag">${U.esc(d.note)}</span></div>` : ""}
+          <div class="acts"><button class="btn primary" data-act="completer" data-id="${d.id}">Compléter</button>
+            <button class="btn icon" data-act="draftSuppr" data-id="${d.id}" aria-label="Supprimer">✕</button></div>
+        </article>`;
+      }).join("")}</section>`;
+  }
+  act_draftForm() {
+    const q = document.getElementById("ne-q")?.value || "";
+    const s0 = q.replace(/\D/g, "");
+    this.sheet(`<div class="sheet-head"><h3>Noter pour plus tard</h3><button class="x" data-act="closeSheet">✕</button></div>
+      <p class="muted small">La file est longue ? Notez seulement le contrat (et ce qu'il a versé). L'engagement apparaîtra dans « À compléter » sur l'écran Relances.</p>
+      <label>N° de contrat<input id="dr-s" inputmode="numeric" value="${U.esc(s0)}" autocomplete="off"></label>
+      <p class="small" id="dr-nom"></p>
+      <label>Versé aujourd'hui au guichet (F, facultatif)<input id="dr-v" inputmode="numeric" placeholder="0"></label>
+      <label>Note (facultatif)<input id="dr-note" placeholder="ex. paiera après le 15"></label>
+      <p class="err" id="dr-err"></p>
+      <button class="btn primary block big" data-act="draftOk">Noter</button>`);
+    const inp = document.getElementById("dr-s");
+    const maj = () => { const c = this.store.clientMap().get(inp.value.replace(/\D/g, "")); document.getElementById("dr-nom").innerHTML = c ? `✓ <b>${U.esc(U.title(c.n))}</b> · dette ${U.money(c.a)}` : ""; };
+    inp.addEventListener("input", maj); maj();
+    setTimeout(() => (s0 ? document.getElementById("dr-v") : inp)?.focus(), 80);
+  }
+  async act_draftOk() {
+    const s = document.getElementById("dr-s").value.replace(/\D/g, "");
+    if (!s) return (document.getElementById("dr-err").textContent = "Indiquez le n° de contrat.");
+    const c = this.store.clientMap().get(s);
+    const d = { id: U.uid(), s, n: c ? c.n : "", verse: Math.round(U.toNumber(document.getElementById("dr-v").value)), note: document.getElementById("dr-note").value.trim(),
+                par: { uid: this.store.user.uid, nom: this.store.user.nom }, le: new Date().toISOString() };
+    try { await this.store.saveDraft(d); } catch (e) { return (document.getElementById("dr-err").textContent = "Impossible : " + e.message); }
+    this.closeSheet(); this.toast("Noté. À compléter depuis l'écran Relances.");
+  }
+  act_completer(d) {
+    const dr = (this.store.drafts || []).find((x) => x.id === d.id); if (!dr) return;
+    const c = this.store.clientMap().get(dr.s);
+    this.act_nouveau();
+    this._formFor(c || { s: dr.s, n: dr.n || "", m: "", p: "", a: 0, manuel: true }, { verse: dr.verse, note: dr.note, draftId: dr.id });
+  }
+  async act_draftSuppr(d) { await this.store.deleteDraft(d.id); this.toast("Retiré de la liste « À compléter »."); }
+
+  /* ---- Relance en série : un client après l'autre, message déjà écrit ---- */
+  act_serie() {
+    const ids = Serie.file(this.store.engagements, this.today);
+    if (!ids.length) return this.toast("Aucun client à relancer pour l'instant.");
+    this._serie = { ids, i: 0, faits: 0, passes: 0 };
+    this.sheet(`<div id="serie"></div>`, "tall");
+    this._renderSerie();
+  }
+  _renderSerie() {
+    const box = document.getElementById("serie"); const S = this._serie;
+    if (!box || !S) return;
+    while (S.i < S.ids.length) { // un client a pu payer ou être traité entre-temps
+      const e = this._eng(S.ids[S.i]);
+      if (e && EngagementRules.bucket(e, this.today) in Serie.ORDRE && U.phone(e.p)) break;
+      S.i++;
+    }
+    const head = `<div class="sheet-head"><h3>Relance en série</h3><button class="x" data-act="closeSheet">✕</button></div>`;
+    if (S.i >= S.ids.length) {
+      box.innerHTML = `${head}<div class="done"><div class="ok-ico">${ICON.check}</div><h3>Relance terminée</h3>
+        <p>${S.faits} message${S.faits > 1 ? "s" : ""} ouvert${S.faits > 1 ? "s" : ""} dans WhatsApp ou SMS${S.passes ? ` · ${S.passes} passé${S.passes > 1 ? "s" : ""}` : ""}.</p>
+        <p class="muted small">Chaque relance est notée sur la carte du client : les autres agents voient qu'il a été relancé.</p>
+        <button class="btn primary block" data-act="closeSheet">Fermer</button></div>`;
+      return;
+    }
+    const e = this._eng(S.ids[S.i]); const t = EngagementRules.focus(e);
+    const b = EngagementRules.bucket(e, this.today);
+    const type = Messages.typePour(e, this.today);
+    const lib = { retard: "En retard", jour: "Échéance aujourd'hui", rappel: "Rappel J-2" }[b];
+    box.innerHTML = `${head}
+      <div class="prog"><span style="width:${Math.round((100 * S.i) / S.ids.length)}%"></span></div>
+      <p class="muted small center">Client ${S.i + 1} sur ${S.ids.length}${S.faits ? ` · ${S.faits} envoyé${S.faits > 1 ? "s" : ""}` : ""}</p>
+      <article class="card ${b}">
+        <div class="row1"><div class="who"><b>${U.esc(U.title(e.n))}</b><small>Contrat ${U.esc(e.s)} · 📞 ${U.phoneDisplay(e.p)}</small></div>
+          <div class="amt"><b>${U.money(t.montant)}</b><small>${U.esc(U.relDay(t.date, this.today))}</small></div></div>
+        <div class="tags"><span class="tag ${b === "retard" ? "warn" : ""}">${lib}</span><span class="tag">Message : ${U.esc(Messages.TYPES[type])}</span></div>
+      </article>
+      <div class="msg-preview">${U.esc(Messages.texte(type, e, this.store.config))}</div>
+      <button class="btn wa block big" data-act="serieEnvoyer">${ICON.wa}<span>Ouvrir WhatsApp et envoyer</span></button>
+      <div class="row-btns"><button class="btn" data-act="seriePasser">Passer</button><button class="btn" data-act="serieSms">✉️ SMS</button></div>
+      <p class="muted small center">Après « Envoyer » dans WhatsApp, revenez dans Engagé : le client suivant est déjà prêt.</p>`;
+  }
+  async _serieEnvoi(canal) {
+    const S = this._serie; const e = S && this._eng(S.ids[S.i]); if (!e) return;
+    const type = Messages.typePour(e, this.today), txt = Messages.texte(type, e, this.store.config);
+    if (canal === "sms") { const a = document.createElement("a"); a.href = U.smsLink(e.p, txt); document.body.appendChild(a); a.click(); a.remove(); }
+    else window.open(U.waLink(e.p, txt), "_blank");
+    S.i++; S.faits++;
+    setTimeout(() => this._renderSerie(), 400);
+    try { await this.store.addRelance(e.id, { le: new Date().toISOString(), par: this.store.user.nom, type: canal, msg: type, serie: true }); } catch {}
+  }
+  act_serieEnvoyer() { return this._serieEnvoi("whatsapp"); }
+  act_serieSms() { return this._serieEnvoi("sms"); }
+  act_seriePasser() { this._serie.i++; this._serie.passes++; this._renderSerie(); }
+
+  /* ---- Bouton « Payé » au guichet ---- */
+  act_payeConfirm(d) {
+    const e = this._eng(d.id); if (!e) return;
+    const t = EngagementRules.focus(e); if (!t) return;
+    const i = e.tranches.indexOf(t) + 1;
+    this.sheet(`<h3>${U.esc(U.title(e.n))} a payé ?</h3>
+      <p>${U.money(t.montant)} prévus le ${U.fmtDate(t.date)}${e.tranches.length > 1 ? ` (tranche ${i}/${e.tranches.length})` : ""}.</p>
+      <p class="muted small">Le fichier de demain le confirmera facture par facture. En attendant, plus personne ne relance ce client.</p>
+      <div class="row-btns"><button class="btn ghost" data-act="closeSheet">Annuler</button>
+      <button class="btn primary" data-act="payer" data-id="${e.id}">✅ Oui, payé</button></div>`);
+  }
+
   _card(e, key) {
     const t = EngagementRules.focus(e);
     const idx = e.tranches.indexOf(t) + 1;
@@ -246,6 +399,7 @@ class EngageApp {
         <div class="acts">
           <button class="btn wa" data-act="wa" data-id="${e.id}" ${U.phone(e.p) ? "" : "disabled"}>${ICON.wa}<span>WhatsApp</span></button>
           <button class="btn" data-act="appel" data-id="${e.id}" ${U.phone(e.p) ? "" : "disabled"}>${ICON.tel}<span>Appeler</span></button>
+          <button class="btn paye" data-act="payeConfirm" data-id="${e.id}" aria-label="Le client a payé">✅<span>Payé</span></button>
           <button class="btn icon" data-act="plus" data-id="${e.id}" aria-label="Autres actions">${ICON.more}</button>
         </div>
       </article>`;
@@ -419,23 +573,50 @@ class EngageApp {
   searcher() { return (this._search ||= new ClientSearch(this.store.clients)); }
   act_nouveau(d) {
     this._form = null;
+    const nom = this._neMode === "nom";
     this.sheet(`
       <div class="sheet-head"><h3>Nouvel engagement</h3><button class="x" data-act="closeSheet">✕</button></div>
-      <input id="ne-q" class="search" placeholder="Début du nom, n° de contrat ou compteur…" autocomplete="off" enterkeyhint="search">
+      <div class="q-wrap">
+        <input id="ne-q" class="search big-q" placeholder="${nom ? "Nom du client…" : "N° de contrat"}" inputmode="${nom ? "text" : "numeric"}" autocomplete="off" enterkeyhint="go">
+        <button class="chip" data-act="modeNe">${nom ? "123 Contrat" : "ABC Nom"}</button>
+      </div>
       <div id="ne-res" class="results"></div>
-      <button class="link" data-act="manuel">Client introuvable ? Le saisir à la main</button>`, "tall");
+      <div class="ne-foot">
+        <button class="btn block" data-act="draftForm">⏱ File d'attente longue ? Noter juste le numéro</button>
+        <button class="link" data-act="manuel">Client introuvable ? Le saisir à la main</button>
+      </div>`, "tall");
     const q = document.getElementById("ne-q");
     q.addEventListener("input", () => this._renderPick(q.value));
+    q.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); this._pickFirst(q.value); } });
     if (d && d.s) { const c = this.store.clientMap().get(d.s); if (c) return this._formFor(c); }
     setTimeout(() => q.focus(), 80);
     this._renderPick("");
   }
+  act_modeNe() {
+    this._neMode = this._neMode === "nom" ? "contrat" : "nom";
+    localStorage.setItem("engage_neMode", this._neMode);
+    this.act_nouveau();
+  }
+  /** Résultats pendant la frappe. Un n° de contrat complet et sans ambiguïté ouvre directement le formulaire. */
   _renderPick(q) {
     const box = document.getElementById("ne-res"); if (!box) return;
     if (!this.store.clients.length) { box.innerHTML = `<p class="muted">Aucun fichier d'impayés importé : utilisez la saisie à la main.</p>`; return; }
-    if (U.norm(q).length < 2) { box.innerHTML = `<p class="muted">Tapez au moins 2 lettres. ${this.store.clients.length.toLocaleString("fr-FR")} clients en impayé.</p>`; return; }
+    const chiffres = /^\s*\d[\d\s]*$/.test(q);
+    if (chiffres) {
+      const { exact, debut } = this.searcher().parContrat(q);
+      if (exact && debut.length === 1) { this._formFor(exact); return; }
+      if (q.replace(/\D/g, "").length < 3) { box.innerHTML = `<p class="muted">Tapez le n° de contrat : la fiche s'ouvre dès qu'il est complet.</p>`; return; }
+      const l = exact ? [exact, ...debut.filter((c) => c !== exact)] : debut;
+      box.innerHTML = l.length ? l.map((c) => this._clientRow(c, "pick")).join("") : `<p class="muted">Aucun contrat ne commence par « ${U.esc(q.trim())} ».</p>`;
+      return;
+    }
+    if (U.norm(q).length < 2) { box.innerHTML = `<p class="muted">${this._neMode === "nom" ? "Tapez au moins 2 lettres du nom." : "Tapez le n° de contrat : la fiche s'ouvre dès qu'il est complet."} ${this.store.clients.length.toLocaleString("fr-FR")} clients en impayé.</p>`; return; }
     const res = this.searcher().find(q);
     box.innerHTML = res.length ? res.map((c) => this._clientRow(c, "pick")).join("") : `<p class="muted">Aucun client trouvé pour « ${U.esc(q)} ».</p>`;
+  }
+  _pickFirst(q) {
+    const r = /^\s*\d/.test(q) ? (this.searcher().parContrat(q).exact || this.searcher().parContrat(q).debut[0]) : this.searcher().find(q, 1)[0];
+    if (r) this._formFor(r);
   }
   _clientRow(c, act) {
     const ec = this.store.engagements.find((e) => e.s === c.s && e.statut === STATUT.EN_COURS);
@@ -447,15 +628,18 @@ class EngageApp {
   act_manuel() {
     this._formFor({ s: "", n: "", m: "", p: "", a: 0, manuel: true });
   }
-  _formFor(c) {
+  _formFor(c, opts = {}) {
     const existant = c.s ? this.store.engagements.filter((e) => e.s === c.s && e.statut === STATUT.EN_COURS) : [];
-    this._form = { c, tranches: [{ date: U.addDays(this.today, 7), montant: c.a }], verse: 0, pen: "" };
+    const d0 = U.addDays(this.today, 7);
+    this._form = { c, tranches: [{ date: d0, montant: c.a }], verse: opts.verse || 0, pen: "", draftId: opts.draftId || null };
+    const dates = [[U.addDays(this.today, 3), "+3 jours"], [d0, "+7 jours"], [U.endOfMonth(this.today), "Fin du mois"]];
     const body = document.querySelector("#sheet-root .sheet-body");
+    const ex = existant[0], exT = ex && EngagementRules.focus(ex);
     body.innerHTML = `
       <div class="sheet-head"><button class="x" data-act="nouveau">${ICON.back}</button><h3>Engagement</h3><button class="x" data-act="closeSheet">✕</button></div>
       ${c.manuel ? `
-        <label>Nom du client<input id="f-n"></label>
-        <div class="two"><label>N° de contrat<input id="f-s" inputmode="numeric"></label><label>Dette totale (F)<input id="f-a" inputmode="numeric" value=""></label></div>
+        <label>Nom du client<input id="f-n" value="${U.esc(c.n || "")}"></label>
+        <div class="two"><label>N° de contrat<input id="f-s" inputmode="numeric" value="${U.esc(c.s || "")}"></label><label>Dette totale (F)<input id="f-a" inputmode="numeric" value=""></label></div>
       ` : `
         <div class="client-box"><b>${U.esc(U.title(c.n))}</b>
           <small>Contrat ${U.esc(c.s)} · compteur ${U.esc(c.m || "—")}${c.z ? " · zone " + U.esc(c.z) : ""}</small>
@@ -464,35 +648,47 @@ class EngageApp {
           ${this._alertes(c).reclamation ? `<small class="warn-t"><b>⚠️ Réclamation en cours sur une facture</b></small>` : ""}
           ${this._alertes(c).moratoire ? `<small class="warn-t">Moratoire : ${U.esc(c.mo || "oui")}</small>` : ""}
         </div>`}
-      ${existant.length ? `<div class="banner warn">Déjà un engagement en cours : ${U.money(EngagementRules.focus(existant[0])?.montant || 0)} le ${U.fmtDate(EngagementRules.focus(existant[0])?.date)}.
-        <label class="check"><input type="checkbox" id="f-remplacer" checked> Remplacer l'ancien par celui-ci</label></div>` : ""}
+      ${ex ? `<div class="banner warn">Déjà un engagement en cours : ${U.money(exT?.montant || 0)} le ${U.fmtDate(exT?.date)}.
+        ${exT ? `<button class="btn primary block" data-act="payeConfirm" data-id="${ex.id}">✅ Il vient payer cette somme : marquer payé</button>` : ""}
+        <label class="check"><input type="checkbox" id="f-remplacer" checked> Sinon, remplacer l'ancien engagement par ce nouveau</label></div>` : ""}
       <label>Téléphone du client (WhatsApp, SMS, appel)<input id="f-p" inputmode="tel" value="${U.esc(U.phoneDisplay(c.p))}" placeholder="6XX XX XX XX"></label>
-      <p class="muted small">Si le client vous donne un autre numéro, effacez celui-ci et tapez le sien.</p>
-      <h4>Pénalité de fraude</h4>
-      <div class="chips" id="f-pen">
-        <button class="chip on" data-act="pen" data-v="">Aucune</button>
-        ${Object.entries(PENALITES).map(([k, p]) => `<button class="chip" data-act="pen" data-v="${k}">${p.label} ${U.money(p.montant)}</button>`).join("")}
-      </div>
-      <label class="check" id="f-pen-paye-box" hidden><input type="checkbox" id="f-pen-paye"> Pénalité payée aujourd'hui au guichet (comptée dans « Versé »)</label>
-      <label>Versé aujourd'hui au guichet (F)<input id="f-v" inputmode="numeric" placeholder="0" value=""></label>
+      <label>Versé aujourd'hui au guichet (F)<input id="f-v" class="big-in" inputmode="numeric" placeholder="0" value="${opts.verse ? opts.verse : ""}"></label>
       <div class="reste">Reste à payer : <b id="f-reste">${U.money(c.a)}</b></div>
-      <h4>Échéancier</h4>
-      <div class="chips" id="f-split">
-        <span class="muted small">Payer en :</span>
-        ${[1, 2, 3, 4].map((n) => `<button class="chip ${n === 1 ? "on" : ""}" data-act="split" data-n="${n}">${n === 1 ? "1 fois" : n + " fois"}</button>`).join("")}
+      <h4>Il paiera le reste le :</h4>
+      <div class="chips big-chips" id="f-dates">
+        ${dates.map(([v, l]) => `<button class="chip ${v === d0 ? "on" : ""}" data-act="firstDate" data-v="${v}">${l}<small>${U.esc(U.fmtDate(v))}</small></button>`).join("")}
+        <button class="chip" data-act="autreDate">Autre date<small>calendrier</small></button>
       </div>
-      <div class="chips"><span class="muted small">1re date :</span>
-        ${[[2, "Dans 2 j"], [7, "1 semaine"], [14, "2 semaines"]].map(([n, l]) => `<button class="chip" data-act="firstDate" data-v="${U.addDays(this.today, n)}">${l}</button>`).join("")}
-        <button class="chip" data-act="firstDate" data-v="${U.endOfMonth(this.today)}">Fin du mois</button>
-      </div>
-      <div id="f-tranches"></div>
-      <p id="f-ecart" class="small"></p>
-      <label>Note (facultatif)<input id="f-note" placeholder="ex. attend son salaire"></label>
+      <input type="date" id="f-autre" min="${this.today}" hidden>
+      <p class="small" id="f-date-txt"></p>
+      <details class="opts" id="f-opts">
+        <summary>Plus d'options : pénalité, paiement en plusieurs fois, note</summary>
+        <h4>Pénalité de fraude</h4>
+        <div class="chips" id="f-pen">
+          <button class="chip on" data-act="pen" data-v="">Aucune</button>
+          ${Object.entries(PENALITES).map(([k, p]) => `<button class="chip" data-act="pen" data-v="${k}">${p.label} ${U.money(p.montant)}</button>`).join("")}
+        </div>
+        <label class="check" id="f-pen-paye-box" hidden><input type="checkbox" id="f-pen-paye"> Pénalité payée aujourd'hui au guichet (comptée dans « Versé »)</label>
+        <h4>Échéancier</h4>
+        <div class="chips" id="f-split">
+          <span class="muted small">Payer en :</span>
+          ${[1, 2, 3, 4].map((n) => `<button class="chip ${n === 1 ? "on" : ""}" data-act="split" data-n="${n}">${n === 1 ? "1 fois" : n + " fois"}</button>`).join("")}
+        </div>
+        <div id="f-tranches"></div>
+        <p id="f-ecart" class="small"></p>
+        <label>Note (facultatif)<input id="f-note" placeholder="ex. attend son salaire" value="${U.esc(opts.note || "")}"></label>
+      </details>
       <p class="err" id="f-err"></p>
-      <button class="btn primary block big" data-act="enregistrer">Enregistrer l'engagement</button>`;
+      <div class="sticky-save"><button class="btn primary block big" data-act="enregistrer">Enregistrer l'engagement</button></div>`;
     body.querySelector("#f-v").addEventListener("input", () => this._recalc(true));
     body.querySelector("#f-a")?.addEventListener("input", () => this._recalc(true));
-    this._renderTranches();
+    body.querySelector("#f-autre").addEventListener("change", (ev) => { if (ev.target.value) this.act_firstDate({ v: ev.target.value }); });
+    this._recalc(true);
+    if (c.manuel) setTimeout(() => document.getElementById(c.n ? "f-a" : "f-n")?.focus(), 80);
+  }
+  act_autreDate() {
+    const i = document.getElementById("f-autre"); i.hidden = false; i.value = this._form.tranches[0].date;
+    try { i.showPicker(); } catch { i.focus(); }
   }
   _resteForm() {
     const f = this._form;
@@ -528,6 +724,17 @@ class EngageApp {
     f.tranches.forEach((t) => (t.date = U.addDays(t.date, shift)));
     this._renderTranches();
   }
+  _majDates() {
+    const f = this._form; if (!f) return;
+    const d0 = f.tranches[0]?.date;
+    let trouve = false;
+    document.querySelectorAll("#f-dates .chip[data-v]").forEach((c) => { const on = c.dataset.v === d0; c.classList.toggle("on", on); trouve ||= on; });
+    document.querySelector('#f-dates [data-act="autreDate"]')?.classList.toggle("on", !trouve);
+    const txt = document.getElementById("f-date-txt");
+    if (txt) txt.innerHTML = f.tranches.length === 1
+      ? `→ <b>${U.money(f.tranches[0].montant)}</b> le <b>${U.esc(U.fmtDate(d0))}</b> (${U.esc(U.relDay(d0, this.today))})`
+      : `→ ${f.tranches.length} tranches : ${f.tranches.map((t) => `${U.money(t.montant)} le ${U.esc(U.fmtDate(t.date))}`).join(", ")}`;
+  }
   _renderTranches() {
     const box = document.getElementById("f-tranches");
     box.innerHTML = this._form.tranches.map((t, i) => `
@@ -549,8 +756,10 @@ class EngageApp {
     const tot = this._form.tranches.reduce((s, t) => s + (t.montant || 0), 0);
     const r = this._resteForm();
     const el = document.getElementById("f-ecart");
+    this._majDates();
     el.className = "small " + (tot === r ? "ok-t" : "warn-t");
     el.textContent = tot === r ? `Total promis : ${U.money(tot)} ✓` : `Total promis : ${U.money(tot)}, soit ${U.money(Math.abs(r - tot))} ${tot < r ? "de moins" : "de plus"} que le reste à payer.`;
+    if (tot !== r) document.getElementById("f-opts")?.setAttribute("open", "");
   }
   async act_enregistrer() {
     const f = this._form, err = document.getElementById("f-err");
@@ -563,7 +772,7 @@ class EngageApp {
     if (document.getElementById("f-p").value.trim() && !tel) return (err.textContent = "Numéro de téléphone invalide (9 chiffres commençant par 6).");
     const tr = f.tranches.map((t) => ({ ...t }));
     if (tr.some((t) => !t.date || t.date < this.today)) return (err.textContent = "Chaque tranche doit avoir une date à partir d'aujourd'hui.");
-    if (tr.some((t) => !(t.montant > 0))) return (err.textContent = "Chaque tranche doit avoir un montant.");
+    if (tr.some((t) => !(t.montant > 0))) return (err.textContent = this._resteForm() === 0 ? "Le client a tout réglé au guichet : aucun engagement à noter." : "Chaque tranche doit avoir un montant.");
     tr.sort((a, b) => a.date.localeCompare(b.date));
     const now = new Date().toISOString();
     const e = {
@@ -580,6 +789,7 @@ class EngageApp {
       .map((x) => ({ ...structuredClone(x), statut: STATUT.ANNULE, annuleLe: now, remplacePar: e.id })) : [];
     try { await this.store.saveEngagements([...anciens, e]); }
     catch (x) { return (err.textContent = "Enregistrement impossible : " + x.message); }
+    if (f.draftId) this.store.deleteDraft(f.draftId).catch(() => {});
     const body = document.querySelector("#sheet-root .sheet-body");
     body.innerHTML = `
       <div class="done"><div class="ok-ico">${ICON.check}</div>
@@ -688,6 +898,8 @@ class EngageApp {
     }).sort((a, b) => (EngagementRules.focus(a)?.date || b.creeLe).localeCompare(EngagementRules.focus(b)?.date || a.creeLe));
     const agents = Object.entries(s.parAgent).sort((a, b) => b[1].crees - a[1].crees);
     return `
+      ${this._resultats()}
+      <h4>Détail</h4>
       <div class="tiles">
         <div class="tile"><span>Engagements en cours</span><b>${s.enCours}</b><small>${U.money(s.resteEnCours)} attendus</small></div>
         <div class="tile"><span>Taux de respect</span><b>${s.taux === null ? "—" : s.taux + " %"}</b><small>${s.tenues}/${s.echues} tranches échues payées</small></div>
@@ -704,6 +916,44 @@ class EngageApp {
       ${list.map((e) => this._engRow(e)).join("") || `<p class="muted">Aucun engagement dans cette liste.</p>`}
       <button class="btn block" data-act="export">⬇ Exporter tout en Excel</button>
       <div class="spacer"></div>`;
+  }
+  /** Bloc « résultats » : ce qui convainc une hiérarchie (montant récupéré, promesses tenues, évolution). */
+  _resultats() {
+    const r = Resultats.calc(this.store.engagements, this.today);
+    const MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+    const mois = MOIS[U.parseISO(this.today).getMonth()];
+    const court = (n) => n >= 1e6 ? (n / 1e6).toLocaleString("fr-FR", { maximumFractionDigits: 1 }) + " M" : n >= 1e3 ? Math.round(n / 1e3) + " k" : String(n);
+    const der = r.semaines.length - 1;
+    return `<section class="panel res">
+      <h3>Résultats des engagements</h3>
+      <div class="tiles">
+        <div class="tile good"><span>Récupéré en ${mois}</span><b>${U.money(r.mois)}</b><small>${r.moisGuichet ? `dont ${U.money(r.moisGuichet)} versés au guichet` : "tranches payées et versements du guichet"}</small></div>
+        <div class="tile"><span>Promesses tenues</span><b>${r.tauxTenus === null ? "—" : r.tauxTenus + " %"}</b><small>${r.soldes} soldée(s), ${r.nonTenus} non tenue(s)</small></div>
+      </div>
+      <h4>Récupéré par semaine</h4>
+      <div class="bars" role="img" aria-label="Montant récupéré par semaine sur 8 semaines">
+        ${r.semaines.map((w, i) => `<button class="bar" data-act="barInfo" data-t="Semaine du ${U.esc(U.fmtDate(w.du))} : ${U.money(w.montant)}" title="Semaine du ${U.esc(U.fmtDate(w.du))} : ${U.money(w.montant)}">
+          <em>${i === der || (w.montant === r.max && w.montant > 0) ? court(w.montant) : ""}</em>
+          <span style="height:${w.montant ? Math.max(3, Math.round((100 * w.montant) / r.max)) : 0}%"></span>
+          <small>${U.parseISO(w.du).getDate()}/${U.parseISO(w.du).getMonth() + 1}</small></button>`).join("")}
+      </div>
+      <p class="muted small">Appuyez sur une barre pour voir le montant. ${r.tauxATemps === null ? "" : `${r.tauxATemps} % des tranches payées l'ont été à la date promise ou avant.`}</p>
+      <button class="btn block" data-act="partagerBilan">📤 Partager ce bilan (WhatsApp, e-mail…)</button>
+    </section>`;
+  }
+  act_barInfo(d) { this.toast(d.t); }
+  async act_partagerBilan() {
+    const s = Stats.calc(this.store.engagements, this.today), r = Resultats.calc(this.store.engagements, this.today);
+    const txt = [`Engagé · ${this.store.config.agence || ""} · bilan au ${U.fmtDateLong(this.today)}`,
+      `• Récupéré grâce aux engagements : ${U.money(s.total)} (dont ${U.money(r.mois)} ce mois-ci)`,
+      `• Promesses tenues : ${r.tauxTenus === null ? "pas encore mesurable" : r.tauxTenus + " %"} (${r.soldes} soldées, ${r.nonTenus} non tenues)`,
+      `• Tranches échues payées : ${s.taux === null ? "—" : s.taux + " %"}`,
+      `• Engagements en cours : ${s.enCours}, soit ${U.money(s.resteEnCours)} attendus`,
+      `• En retard aujourd'hui : ${s.retard} (${U.money(s.montantRetard)})`].join("\n");
+    try {
+      if (navigator.share) await navigator.share({ title: "Bilan Engagé", text: txt });
+      else { await navigator.clipboard.writeText(txt); this.toast("Bilan copié : collez-le dans WhatsApp ou un e-mail."); }
+    } catch (e) { if (e.name !== "AbortError") this.toast("Partage impossible : " + e.message, "err"); }
   }
   act_filtre(d) { this.bilanFiltre = d.f; this.renderView(); }
   async act_export() {
@@ -723,6 +973,11 @@ class EngageApp {
       <label>Nouveau PIN<input id="cp-new" type="password" inputmode="numeric" maxlength="6"></label></div>
       <p class="err" id="cp-err"></p>
       <button class="btn block" data-act="changePin">Changer le PIN</button>
+      ${this.store.notifPossible ? `<h4>Notifications du matin (7h30)</h4>
+        ${Notification.permission === "granted" && localStorage.getItem("engage_notif") === "1"
+          ? `<p class="small ok-t">Activées sur cet appareil.</p><button class="btn block" data-act="notifOff">Désactiver sur cet appareil</button>`
+          : Notification.permission === "denied" ? `<p class="small warn-t">Bloquées dans Chrome : menu ⋮ > Paramètres > Notifications, puis autorisez ce site.</p>`
+          : `<button class="btn primary block" data-act="notifOn">🔔 Activer les notifications</button>`}` : ""}
       <button class="btn danger block" data-act="logout">Se déconnecter</button>`);
   }
   async act_changePin() {
@@ -764,7 +1019,14 @@ class EngageApp {
         <button class="btn block" data-act="saveCfg">Enregistrer les messages</button>
       </section>
       <section class="panel">
-        <h3>4. Historique des imports</h3><div id="imp-hist"><p class="muted small">Chargement…</p></div>
+        <h3>4. Notifications du matin</h3>
+        <p class="muted small">Chaque matin vers 7h30, chaque agent qui les a activées reçoit le nombre de relances du jour et des échéances du lendemain. Vous recevez aussi la liste des promesses non tenues la veille. L'envoi est fait par une tâche GitHub gratuite (voir le guide « Notifications » du dépôt).</p>
+        <label>Clé Web Push (Firebase > Paramètres du projet > Cloud Messaging > Certificats Web Push)<input id="cfg-vapid" value="${U.esc(cfg.vapidKey || "")}" placeholder="BK…" autocomplete="off"></label>
+        <button class="btn block" data-act="saveVapid">Enregistrer la clé</button>
+        <div id="notif-list"><p class="muted small">Chargement…</p></div>
+      </section>
+      <section class="panel">
+        <h3>5. Historique des imports</h3><div id="imp-hist"><p class="muted small">Chargement…</p></div>
       </section>
       ${this.store.mode === "demo" ? `<section class="panel"><h3>Mode démo</h3><p class="muted small">Les données restent dans ce navigateur. Pour partager avec les agents, il faudra activer Firebase (voir le guide).</p><button class="btn danger block" data-act="resetDemo">Tout effacer (démo)</button></section>` : ""}
       <div class="spacer"></div>`;
@@ -777,6 +1039,12 @@ class EngageApp {
       document.getElementById("ag-list").innerHTML = `<table class="tbl"><tr><th>Code</th><th>Nom</th><th>Rôle</th><th></th></tr>${agents.sort((a, b) => a.code.localeCompare(b.code)).map((a) => `
         <tr class="${a.actif ? "" : "off"}"><td>${U.esc(a.code)}</td><td>${U.esc(a.nom)}</td><td>${a.role === "admin" ? "admin" : "agent"}</td>
         <td>${a.role === "admin" ? "" : `<button class="link" data-act="toggleAgent" data-uid="${a.uid}" data-on="${a.actif ? 0 : 1}">${a.actif ? "Désactiver" : "Réactiver"}</button>`}</td></tr>`).join("")}</table>`;
+      if (this.store.listTokens) {
+        const toks = await this.store.listTokens().catch(() => []);
+        document.getElementById("notif-list").innerHTML = toks.length
+          ? `<p class="small">Notifications activées : ${toks.map((t) => `<b>${U.esc(t.nom)}</b> (${U.esc(U.fmtDate(U.todayISO(new Date(t.majLe))))})`).join(", ")}</p>`
+          : `<p class="muted small">Aucun agent n'a encore activé les notifications.</p>`;
+      } else document.getElementById("notif-list").innerHTML = `<p class="muted small">Non disponible en mode démo.</p>`;
       const imps = await this.store.listImports();
       document.getElementById("imp-hist").innerHTML = imps.length ? `<table class="tbl"><tr><th>Quand</th><th>Clients</th><th>Sortis (payé)</th><th>Engag. mis à jour</th></tr>${imps.map((i) => `
         <tr><td>${U.fmtDateTime(i.le)}<br><small>${U.esc(i.par)}</small></td><td>${i.total}</td><td>${i.sortis} · ${U.money(i.montantSortis)}</td><td>${i.engMaj}</td></tr>`).join("")}</table>` : `<p class="muted small">Aucun import.</p>`;
@@ -868,8 +1136,15 @@ class EngageApp {
     catch (e) { err.textContent = e.message; }
   }
   async act_toggleAgent(d) { await this.store.setAgentActive(d.uid, d.on === "1"); this.renderView(); }
+  async act_saveVapid() {
+    const v = document.getElementById("cfg-vapid").value.trim();
+    if (v && !/^[A-Za-z0-9_-]{60,120}$/.test(v)) return this.toast("Cette clé ne ressemble pas à une clé Web Push (elle commence souvent par B et fait environ 88 caractères).", "err");
+    await this.store.saveConfig({ ...this._cfgBrute(), vapidKey: v }); this.toast(v ? "Clé enregistrée. Les agents peuvent activer les notifications." : "Clé retirée.");
+  }
+  /** Configuration à enregistrer (garde les réglages déjà présents, comme la clé Web Push). */
+  _cfgBrute() { const { ...c } = this.store.config; return JSON.parse(JSON.stringify(c)); }
   async act_saveCfg() {
-    const cfg = { agence: document.getElementById("cfg-agence").value.trim(), templates: {} };
+    const cfg = { ...this._cfgBrute(), agence: document.getElementById("cfg-agence").value.trim(), templates: {} };
     Object.keys(Messages.TYPES).forEach((k) => (cfg.templates[k] = document.getElementById("cfg-" + k).value.trim()));
     await this.store.saveConfig(cfg); this.toast("Messages enregistrés.");
   }
