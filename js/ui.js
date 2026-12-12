@@ -1033,21 +1033,23 @@ class EngageApp {
   }
   async _loadAdminAsync() {
     if (!this.store.isAdmin) return;
-    document.getElementById("imp-file").addEventListener("change", (ev) => this._lireFichier(ev.target.files[0]));
+    document.getElementById("imp-file")?.addEventListener("change", (ev) => this._lireFichier(ev.target.files[0]));
+    // L'agent peut avoir quitté l'écran Admin pendant le chargement : on n'écrit que si la zone existe encore.
+    const remplir = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
     try {
       const agents = await this.store.listAgents();
-      document.getElementById("ag-list").innerHTML = `<table class="tbl"><tr><th>Code</th><th>Nom</th><th>Rôle</th><th></th></tr>${agents.sort((a, b) => a.code.localeCompare(b.code)).map((a) => `
+      remplir("ag-list", `<table class="tbl"><tr><th>Code</th><th>Nom</th><th>Rôle</th><th></th></tr>${agents.sort((a, b) => a.code.localeCompare(b.code)).map((a) => `
         <tr class="${a.actif ? "" : "off"}"><td>${U.esc(a.code)}</td><td>${U.esc(a.nom)}</td><td>${a.role === "admin" ? "admin" : "agent"}</td>
-        <td>${a.role === "admin" ? "" : `<button class="link" data-act="toggleAgent" data-uid="${a.uid}" data-on="${a.actif ? 0 : 1}">${a.actif ? "Désactiver" : "Réactiver"}</button>`}</td></tr>`).join("")}</table>`;
+        <td>${a.role === "admin" ? "" : `<button class="link" data-act="toggleAgent" data-uid="${a.uid}" data-on="${a.actif ? 0 : 1}">${a.actif ? "Désactiver" : "Réactiver"}</button>`}</td></tr>`).join("")}</table>`);
       if (this.store.listTokens) {
         const toks = await this.store.listTokens().catch(() => []);
-        document.getElementById("notif-list").innerHTML = toks.length
+        remplir("notif-list", toks.length
           ? `<p class="small">Notifications activées : ${toks.map((t) => `<b>${U.esc(t.nom)}</b> (${U.esc(U.fmtDate(U.todayISO(new Date(t.majLe))))})`).join(", ")}</p>`
-          : `<p class="muted small">Aucun agent n'a encore activé les notifications.</p>`;
-      } else document.getElementById("notif-list").innerHTML = `<p class="muted small">Non disponible en mode démo.</p>`;
+          : `<p class="muted small">Aucun agent n'a encore activé les notifications.</p>`);
+      } else remplir("notif-list", `<p class="muted small">Non disponible en mode démo.</p>`);
       const imps = await this.store.listImports();
-      document.getElementById("imp-hist").innerHTML = imps.length ? `<table class="tbl"><tr><th>Quand</th><th>Clients</th><th>Sortis (payé)</th><th>Engag. mis à jour</th></tr>${imps.map((i) => `
-        <tr><td>${U.fmtDateTime(i.le)}<br><small>${U.esc(i.par)}</small></td><td>${i.total}</td><td>${i.sortis} · ${U.money(i.montantSortis)}</td><td>${i.engMaj}</td></tr>`).join("")}</table>` : `<p class="muted small">Aucun import.</p>`;
+      remplir("imp-hist", imps.length ? `<table class="tbl"><tr><th>Quand</th><th>Clients</th><th>Sortis (payé)</th><th>Engag. mis à jour</th></tr>${imps.map((i) => `
+        <tr><td>${U.fmtDateTime(i.le)}<br><small>${U.esc(i.par)}</small></td><td>${i.total}</td><td>${i.sortis} · ${U.money(i.montantSortis)}</td><td>${i.engMaj}</td></tr>`).join("")}</table>` : `<p class="muted small">Aucun import.</p>`);
     } catch (e) { this.toast("Chargement admin : " + e.message, "err"); }
   }
   async _lireFichier(file) {
