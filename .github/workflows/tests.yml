@@ -1,0 +1,29 @@
+# Engagé — essais automatiques à chaque envoi sur GitHub.
+# L'agent de test parcourt toute l'appli (mode démo, données fictives) et échoue sur la moindre erreur.
+name: Essais
+on:
+  push: {}
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  essais:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Africa/Douala
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Installer jsdom (navigateur simulé)
+        run: npm install --no-save --no-package-lock jsdom@24
+      - name: Interface
+        run: node tests/interface.test.js
+      - name: Import du fichier Excel
+        run: node tests/import.test.js
+      - name: Résumé du matin (à blanc)
+        run: ENGAGE_DATE=2026-12-15 node outils/notifications/envoyer.js --essai --donnees outils/notifications/exemple.json
+      - name: Agent de test (tous les écrans, tous les boutons)
+        run: node tests/parcours.test.js

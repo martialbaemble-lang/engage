@@ -78,6 +78,19 @@ Dossier `outils/import-auto` (voir `LISEZMOI.txt`). Il faut Node.js sur le PC. D
 - Les messages WhatsApp partent du téléphone de l'agent, avec son numéro : la relance en série ouvre WhatsApp client par client, et l'agent appuie sur Envoyer. Aucun outil non officiel d'envoi automatique (risque de blocage du numéro).
 - Les jetons de notification et la liste « À compléter » sont protégés par les mêmes règles. La clé du compte de service reste dans les secrets GitHub, jamais dans le code.
 
+## Essais
+
+Données fictives uniquement. Depuis le dossier du projet :
+
+```
+npm install --no-save jsdom@24
+node tests/interface.test.js     # écrans principaux (29 contrôles)
+node tests/import.test.js        # import du fichier Excel
+node tests/parcours.test.js      # agent de test : environ 3 minutes
+```
+
+L'**agent de test** joue l'administrateur puis un agent, sur un écran de téléphone, en mode démo : création du compte, import de deux exports fictifs (60 clients), saisies au guichet par contrat, « Noter juste le numéro », À compléter, Payé, relance en série, Bilan, Admin (agents, messages, clé Web Push, historique), passage rapide d'un onglet à l'autre pendant les chargements. Il clique sur chaque bouton de chaque écran et de chaque fenêtre (jusqu'à trois fenêtres l'une dans l'autre) et échoue sur toute erreur JavaScript, tout message d'erreur technique ou tout texte cassé à l'écran (« undefined », « NaN »…). GitHub le relance à chaque envoi (onglet **Actions > Essais**).
+
 ## Structure du code
 
 ```
@@ -95,8 +108,8 @@ firestore.rules       règles de sécurité Firebase
 outils/commun/        accès Firestore sans dépendance, chargement des règles de l'appli dans Node
 outils/notifications/ résumé du matin (lancé par .github/workflows/notifications.yml)
 outils/import-auto/   import automatique depuis le PC du bureau
-tests/                essais (interface : npm install jsdom@24 ; import : sans dépendance)
+tests/                essais (voir « Essais » ; lancés par .github/workflows/tests.yml à chaque envoi)
 docs/                 dossier technique
 ```
 
-Version 1.5.0, décembre 2026. Projet de Martial (agence d'Eseka).
+Version 1.5.2, décembre 2026. Projet de Martial (agence d'Eseka).

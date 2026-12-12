@@ -58,7 +58,14 @@ class EngageApp {
     const el = ev.target.closest("[data-act]");
     if (!el) return;
     const fn = this["act_" + el.dataset.act];
-    if (fn) { ev.preventDefault(); fn.call(this, el.dataset, el); }
+    if (!fn) return;
+    ev.preventDefault();
+    // Une erreur dans un bouton ne doit jamais passer inaperçue ni bloquer l'appli.
+    const echec = (e) => { console.error(e); this.toast("Erreur : " + ((e && e.message) || e), "err"); };
+    try {
+      const r = fn.call(this, el.dataset, el);
+      if (r && typeof r.catch === "function") r.catch(echec);
+    } catch (e) { echec(e); }
   }
   toast(msg, kind = "") {
     document.querySelectorAll(".toast").forEach((x) => x.remove());

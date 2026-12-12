@@ -31,5 +31,5 @@ window.ENGAGE_CONFIG = {
   VAPID_KEY: "",
 
   // Version affichée et utilisée pour le cache hors connexion.
-  VERSION: "1.5.1"
+  VERSION: "1.5.2"
 };

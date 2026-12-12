@@ -12,7 +12,7 @@ from reportlab.platypus import (BaseDocTemplate, PageTemplate, Frame, Paragraph,
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
-VERSION = "1.5.0"
+VERSION = "1.5.2"
 DATE = "12 décembre 2026"
 ICI = os.path.dirname(os.path.abspath(__file__))
 SORTIE = os.path.join(ICI, "Dossier technique Engage.pdf")
@@ -281,11 +281,20 @@ E += [H1("8. Tests réalisés"),
            ["Import automatique avec deux exports fictifs : agence filtrée, factures regroupées, facture payée → tranche payée, client sorti → soldé, historique", "OK"],
            ["Codage des données Firestore (aller-retour) et signature du jeton du compte de service", "OK"]],
           [145, 25]),
+      H2("Agent de test"),
+      P("Le fichier <i>tests/parcours.test.js</i> joue l'administrateur puis un agent sur un écran de téléphone simulé, en mode démo avec 60 clients fictifs : saisies au guichet, À compléter, Payé, relance en série, Bilan, Admin, import de deux exports, changements rapides d'onglet pendant les chargements. Il clique sur chaque bouton de chaque écran et de chaque fenêtre, jusqu'à trois niveaux. Il échoue sur toute erreur JavaScript, tout message d'erreur technique et tout texte cassé à l'écran. GitHub le relance à chaque envoi (Actions > Essais)."),
+      TAB([["Contrôle", "Résultat"],
+           ["759 clics sur 4 écrans (Relances, Clients, Bilan, Admin) et leurs fenêtres", "0 erreur"],
+           ["Ancienne version 1.5.0 : l'erreur « Chargement admin » (quitter Admin pendant le chargement) est bien détectée", "Détectée"],
+           ["Version 1.5.1 : chargement de l'Admin protégé si l'écran a changé entre-temps", "Corrigé"],
+           ["Version 1.5.2 : une erreur dans un bouton affiche un message au lieu de passer inaperçue", "Ajouté"],
+           ["Mise en ligne : les fichiers .bat et les outils sont exclus de l'hébergement (refus de la formule gratuite)", "Corrigé"]],
+          [145, 25]),
       P("Non testable avant la mise en ligne : la réception réelle d'une notification sur un téléphone (il faut la clé Web Push et le secret GitHub) et l'import sur le PC du bureau (accès réseau du bureau). Ces deux points se vérifient en quelques minutes une fois la configuration faite.", "note")]
 
 E += [H1("9. Mise en service de la version 1.5"),
       TAB([["Étape", "Qui", "Comment"],
-           ["1. Publier l'appli et les règles", "Martial", "Fusionner la branche v1.5.0, puis firebase deploy --only hosting,firestore:rules depuis l'ordinateur."],
+           ["1. Publier l'appli et les règles", "Martial", "git pull, puis npx firebase-tools deploy --only hosting,firestore:rules depuis l'ordinateur."],
            ["2. Clé Web Push", "Martial", "Console Firebase > Paramètres > Cloud Messaging > Certificats Web Push > Générer. Coller dans Admin > Notifications."],
            ["3. Secret GitHub", "Martial", "Console Firebase > Comptes de service > Générer une clé privée. Coller son contenu dans GitHub > Settings > Secrets > Actions, nom FIREBASE_SERVICE_ACCOUNT. Supprimer le fichier."],
            ["4. Essai des notifications", "Martial", "GitHub > Actions > Notifications du matin > Run workflow."],

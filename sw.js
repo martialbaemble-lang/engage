@@ -3,7 +3,7 @@
    - bibliothèques Firebase (adresses versionnées, qui ne changent jamais) : téléchargées une seule fois
    Chaque nouvelle version de l'appli change le nom du cache : elle est installée
    en arrière-plan et utilisée à l'ouverture suivante. */
-const CACHE = "engage-v1.5.1";
+const CACHE = "engage-v1.5.2";
 const FILES = ["./", "index.html", "css/style.css", "js/config.js", "js/util.js", "js/store.js", "js/engine.js", "js/ui.js", "js/app.js",
   "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "vendor/xlsx.full.min.js"];
 const LIBS = "engage-libs-1";
