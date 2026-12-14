@@ -25,6 +25,9 @@ class EngageApp {
     this._neMode = localStorage.getItem("engage_neMode") || "contrat"; // saisie au guichet : par n° de contrat ou par nom
     this.query = "";
     this.bilanFiltre = "en_cours";
+    this.bilanVue = "resume";      // Bilan : « resume » ou « rapport » (rapport détaillé)
+    this.rapportPeriode = "mois";
+    this.volet = Volet.LISTE.includes(localStorage.getItem("engage_volet")) ? localStorage.getItem("engage_volet") : "tout";
     this.today = U.todayISO();
     this._search = null;
   }
@@ -33,13 +36,14 @@ class EngageApp {
   async start() {
     this.root.innerHTML = `<div class="splash"><div class="logo">E</div><p>Chargement…</p></div>`;
     try { await this.store.init(); }
-    catch (e) { this.root.innerHTML = `<div class="splash"><p class="err">Impossible de démarrer : ${U.esc(e.message)}</p><p>Vérifiez la connexion internet.</p></div>`; return; }
+    catch (e) { console.error(e); this.root.innerHTML = `<div class="splash"><p class="err">Engagé n'a pas pu démarrer. ${U.esc(U.messageErreur(e, ""))}</p><p>Vérifiez la connexion internet, puis rouvrez l'appli.</p><button class="btn primary" onclick="location.reload()">Réessayer</button></div>`; return; }
     document.addEventListener("click", (ev) => this._onClick(ev));
     this.store.on("engagements", () => this.refresh());
     this.store.on("clients", () => { this._search = null; this.refresh(); });
     this.store.on("config", () => {});
     this.store.on("drafts", () => this.refresh());
-    this.store.on("error", (e) => this.toast("Erreur de synchronisation : " + (e.code || e.message), "err"));
+    this.store.on("reference", () => this.refresh());
+    this.store.on("error", (e) => { console.error(e); this.toast("Synchronisation interrompue. " + U.messageErreur(e, "Les données seront mises à jour dès que possible."), "err"); });
     window.addEventListener("online", () => this._renderNet());
     window.addEventListener("offline", () => this._renderNet());
     setInterval(() => { const t = U.todayISO(); if (t !== this.today) { this.today = t; this.refresh(); } }, 60000);
@@ -61,7 +65,7 @@ class EngageApp {
     if (!fn) return;
     ev.preventDefault();
     // Une erreur dans un bouton ne doit jamais passer inaperçue ni bloquer l'appli.
-    const echec = (e) => { console.error(e); this.toast("Erreur : " + ((e && e.message) || e), "err"); };
+    const echec = (e) => { console.error(e); this.toast(U.messageErreur(e), "err"); };
     try {
       const r = fn.call(this, el.dataset, el);
       if (r && typeof r.catch === "function") r.catch(echec);
@@ -135,7 +139,7 @@ class EngageApp {
       if ((e.code === "NO_ACCOUNT") || (e.code === "MAYBE_SETUP" && !(await this._adminExists()))) return this.renderLogin("setup");
       this.pin = "";
       document.querySelectorAll("#pin-dots span").forEach((s) => s.classList.remove("on"));
-      err.textContent = e.message;
+      err.textContent = U.messageErreur(e);
     }
   }
   async _adminExists() {
@@ -157,7 +161,7 @@ class EngageApp {
       this.renderMain();
       this.toast("Compte administrateur créé. Importez maintenant le fichier des impayés.");
       this.tab = "admin"; this.renderMain();
-    } catch (e) { err.textContent = e.message; }
+    } catch (e) { err.textContent = U.messageErreur(e); }
   }
 
   /* ================= structure principale ================= */
@@ -212,21 +216,22 @@ class EngageApp {
     return `<div class="banner ok">Fichier des impayés à jour (${U.fmtDateTime(m.importedAt)})</div>`;
   }
   view_relances() {
-    const en = this.store.engagements.filter((e) => e.statut === STATUT.EN_COURS);
+    const en = this._engs().filter((e) => e.statut === STATUT.EN_COURS);
     const g = { retard: [], jour: [], rappel: [], semaine: [] };
     en.forEach((e) => { const b = EngagementRules.bucket(e, this.today); if (g[b]) g[b].push(e); });
     const byDate = (a, b) => EngagementRules.focus(a).date.localeCompare(EngagementRules.focus(b).date);
     Object.values(g).forEach((l) => l.sort(byDate));
     const sec = (key, titre, aide, list, open = true) => list.length ? `
       <section class="grp ${key}">
-        <h2><span class="dot"></span>${titre}<b>${list.length}</b><em>${U.money(list.reduce((s, e) => s + EngagementRules.focus(e).montant, 0))}</em></h2>
+        <h2><span class="dot"></span>${titre}<b>${list.length}</b><em>${U.money(list.reduce((s, e) => s + this._du(e), 0))}</em></h2>
         <p class="aide">${aide}</p>
         ${open ? list.map((e) => this._card(e, key)).join("") : `<details><summary>Voir les ${list.length}</summary>${list.map((e) => this._card(e, key)).join("")}</details>`}
       </section>` : "";
     const vide = !g.retard.length && !g.jour.length && !g.rappel.length;
-    const file = Serie.file(this.store.engagements, this.today);
+    const file = Serie.file(this._engs(), this.today);
     const aRelancer = g.retard.length + g.jour.length + g.rappel.length;
     return `
+      ${this._voletBar()}
       ${this._fileBanner()}
       ${this._notifBanner()}
       <div class="kpis">
@@ -255,7 +260,7 @@ class EngageApp {
     try {
       await this.store.enableNotifications(this._vapid());
       this.toast("Notifications activées : chaque matin vers 7h30.");
-    } catch (e) { this.toast(e.message, "err"); }
+    } catch (e) { this.toast(U.messageErreur(e), "err"); }
     this.renderView();
   }
   async act_notifOff() {
@@ -264,7 +269,8 @@ class EngageApp {
 
   /* ---- « À compléter » : numéro noté pendant la file d'attente ---- */
   _draftsSection() {
-    const l = [...(this.store.drafts || [])].sort((a, b) => a.le.localeCompare(b.le));
+    const l = [...(this.store.drafts || [])].filter((d) => this.volet === "tout" || !this.store.clientMap().get(d.s) || this._clientV(d.s))
+      .sort((a, b) => String(a.le).localeCompare(String(b.le)));
     if (!l.length) return "";
     return `<section class="grp acompleter">
       <h2><span class="dot"></span>À compléter<b>${l.length}</b></h2>
@@ -303,12 +309,12 @@ class EngageApp {
     const c = this.store.clientMap().get(s);
     const d = { id: U.uid(), s, n: c ? c.n : "", verse: Math.round(U.toNumber(document.getElementById("dr-v").value)), note: document.getElementById("dr-note").value.trim(),
                 par: { uid: this.store.user.uid, nom: this.store.user.nom }, le: new Date().toISOString() };
-    try { await this.store.saveDraft(d); } catch (e) { return (document.getElementById("dr-err").textContent = "Impossible : " + e.message); }
+    try { await this.store.saveDraft(d); } catch (e) { return (document.getElementById("dr-err").textContent = U.messageErreur(e)); }
     this.closeSheet(); this.toast("Noté. À compléter depuis l'écran Relances.");
   }
   act_completer(d) {
     const dr = (this.store.drafts || []).find((x) => x.id === d.id); if (!dr) return;
-    const c = this.store.clientMap().get(dr.s);
+    const c = this._clientV(dr.s) || this.store.clientMap().get(dr.s);
     this.act_nouveau();
     this._formFor(c || { s: dr.s, n: dr.n || "", m: "", p: "", a: 0, manuel: true }, { verse: dr.verse, note: dr.note, draftId: dr.id });
   }
@@ -316,7 +322,7 @@ class EngageApp {
 
   /* ---- Relance en série : un client après l'autre, message déjà écrit ---- */
   act_serie() {
-    const ids = Serie.file(this.store.engagements, this.today);
+    const ids = Serie.file(this._engs(), this.today);
     if (!ids.length) return this.toast("Aucun client à relancer pour l'instant.");
     this._serie = { ids, i: 0, faits: 0, passes: 0 };
     this.sheet(`<div id="serie"></div>`, "tall");
@@ -347,7 +353,7 @@ class EngageApp {
       <p class="muted small center">Client ${S.i + 1} sur ${S.ids.length}${S.faits ? ` · ${S.faits} envoyé${S.faits > 1 ? "s" : ""}` : ""}</p>
       <article class="card ${b}">
         <div class="row1"><div class="who"><b>${U.esc(U.title(e.n))}</b><small>Contrat ${U.esc(e.s)} · 📞 ${U.phoneDisplay(e.p)}</small></div>
-          <div class="amt"><b>${U.money(t.montant)}</b><small>${U.esc(U.relDay(t.date, this.today))}</small></div></div>
+          <div class="amt"><b>${U.money(EngagementRules.du(t))}</b><small>${U.esc(U.relDay(t.date, this.today))}</small></div></div>
         <div class="tags"><span class="tag ${b === "retard" ? "warn" : ""}">${lib}</span><span class="tag">Message : ${U.esc(Messages.TYPES[type])}</span></div>
       </article>
       <div class="msg-preview">${U.esc(Messages.texte(type, e, this.store.config))}</div>
@@ -374,7 +380,7 @@ class EngageApp {
     const t = EngagementRules.focus(e); if (!t) return;
     const i = e.tranches.indexOf(t) + 1;
     this.sheet(`<h3>${U.esc(U.title(e.n))} a payé ?</h3>
-      <p>${U.money(t.montant)} prévus le ${U.fmtDate(t.date)}${e.tranches.length > 1 ? ` (tranche ${i}/${e.tranches.length})` : ""}.</p>
+      <p>${U.money(EngagementRules.du(t))} prévus le ${U.fmtDate(t.date)}${e.tranches.length > 1 ? ` (tranche ${i}/${e.tranches.length})` : ""}.</p>
       <p class="muted small">Le fichier de demain le confirmera facture par facture. En attendant, plus personne ne relance ce client.</p>
       <div class="row-btns"><button class="btn ghost" data-act="closeSheet">Annuler</button>
       <button class="btn primary" data-act="payer" data-id="${e.id}">✅ Oui, payé</button></div>`);
@@ -389,10 +395,11 @@ class EngageApp {
     const tags = [
       rel.length ? `<span class="tag ok">Relancé aujourd'hui par ${U.esc(rel[rel.length - 1].par)} (${({ appel: "appel", visite: "visite", sms: "SMS" })[rel[rel.length - 1].type] || "WhatsApp"})</span>` : "",
       reports ? `<span class="tag warn">Reporté ${reports}×</span>` : "",
-      U.phone(e.p) ? `<span class="tag tel">📞 ${U.phoneDisplay(e.p)}</span>` : `<span class="tag warn">Pas de numéro</span>`,
+      U.phone(e.p) ? `<span class="tag tel">📞 ${U.phoneDisplay(e.p)}</span>` : `<button class="tag warn tag-btn" data-act="telForm" data-id="${e.id}">+ Ajouter le numéro</button>`,
+      t && t.verse ? `<span class="tag ok">Déjà versé ${U.money(t.verse)} : montant mis à jour</span>` : "",
       e.penalite ? `<span class="tag ${e.penalite.payee ? "ok" : "warn"}">Pénalité ${U.money(e.penalite.montant)} ${e.penalite.payee ? "payée" : "non payée"}</span>` : "",
       e.tranches.length > 1 ? `<span class="tag">Tranche ${idx}/${e.tranches.length}</span>` : "",
-      c && c.a < (e.detteInitiale - (e.verseGuichet || 0)) ? `<span class="tag ok">Dette en baisse : ${U.money(c.a)}</span>` : "",
+      !(t && t.verse) && c && c.a < (e.detteInitiale - (e.verseGuichet || 0)) ? `<span class="tag ok">Dette en baisse : ${U.money(c.a)}</span>` : "",
       this._alertes(c).reclamation ? `<span class="tag warn">Réclamation en cours</span>` : "",
       this._alertes(c).moratoire ? `<span class="tag warn">Moratoire</span>` : ""
     ].join("");
@@ -400,7 +407,7 @@ class EngageApp {
       <article class="card ${key}">
         <div class="row1" data-act="fiche" data-s="${U.esc(e.s)}">
           <div class="who"><b>${U.esc(U.title(e.n))}</b><small>Contrat ${U.esc(e.s)}${c?.z ? " · zone " + U.esc(c.z) : ""}</small></div>
-          <div class="amt"><b>${U.money(t.montant)}</b><small>${U.esc(U.relDay(t.date, this.today))}</small></div>
+          <div class="amt"><b>${U.money(EngagementRules.du(t))}</b><small>${U.esc(U.relDay(t.date, this.today))}</small></div>
         </div>
         ${tags ? `<div class="tags">${tags}</div>` : ""}
         <div class="acts">
@@ -412,6 +419,24 @@ class EngageApp {
       </article>`;
   }
   _eng(id) { return this.store.engagements.find((e) => e.id === id); }
+  /* ---- volet choisi (Tout, Conso ou Fraude) ---- */
+  _vEng(e) { return Volet.garde(e, this.volet, this.store.clientMap().get(e.s)); }
+  _engs() { return this.volet === "tout" ? this.store.engagements : this.store.engagements.filter((e) => this._vEng(e)); }
+  /** Le client du fichier, réduit aux factures du volet choisi (null s'il n'a rien dans ce volet). */
+  _clientV(s) { return Volet.client(this.store.clientMap().get(s), this.volet); }
+  _voletBar() {
+    return `<div class="seg volet" role="group" aria-label="Volet de travail">
+      ${Volet.LISTE.map((v) => `<button class="${this.volet === v ? "on" : ""}" data-act="volet" data-v="${v}">${Volet.LIBELLES[v]}</button>`).join("")}</div>
+      ${this.volet !== "tout" ? `<p class="banner info small volet-info">Vous travaillez uniquement sur le volet <b>${Volet.LIBELLES[this.volet]}</b> : les autres factures et engagements sont cachés.</p>` : ""}`;
+  }
+  act_volet(d) {
+    if (!Volet.LISTE.includes(d.v)) return;
+    this.volet = d.v; localStorage.setItem("engage_volet", d.v);
+    this._search = null;
+    this.renderView();
+  }
+  /** Montant encore dû sur la prochaine tranche (montant actualisé). */
+  _du(e) { return EngagementRules.du(EngagementRules.focus(e)); }
   /** Alertes utiles tirées du fichier par facture. */
   _alertes(c) {
     if (!c) return { reclamation: false, moratoire: false };
@@ -441,7 +466,7 @@ class EngageApp {
   async act_wa(d) {
     const e = this._eng(d.id); if (!e) return;
     const type = d.type || Messages.typePour(e, this.today);
-    const link = U.waLink(e.p, Messages.texte(type, e, this.store.config));
+    const link = U.waLink(e.p, Messages.texte(type, this._pourMessage(e, type), this.store.config));
     if (!link) return this.toast("Numéro de téléphone invalide.", "err");
     window.open(link, "_blank");
     await this.store.addRelance(e.id, { le: new Date().toISOString(), par: this.store.user.nom, type: "whatsapp", msg: type });
@@ -449,7 +474,7 @@ class EngageApp {
   async act_sms(d) {
     const e = this._eng(d.id); if (!e) return;
     const type = d.type || Messages.typePour(e, this.today);
-    const l = U.smsLink(e.p, Messages.texte(type, e, this.store.config));
+    const l = U.smsLink(e.p, Messages.texte(type, this._pourMessage(e, type), this.store.config));
     if (!l) return this.toast("Numéro de téléphone invalide.", "err");
     const a = document.createElement("a"); a.href = l; document.body.appendChild(a); a.click(); a.remove();
     await this.store.addRelance(e.id, { le: new Date().toISOString(), par: this.store.user.nom, type: "sms", msg: type });
@@ -473,9 +498,24 @@ class EngageApp {
     if (!tel) return (document.getElementById("tel-err").textContent = "Numéro invalide (9 chiffres commençant par 6).");
     const e = structuredClone(this._eng(d.id));
     e.historiqueTel = [...(e.historiqueTel || []), { ancien: e.p || "", le: new Date().toISOString(), par: this.store.user.nom }];
+    const avait = !!U.phone(e.p);
     e.p = tel; e.majLe = new Date().toISOString();
     await this.store.saveEngagement(e);
-    this.closeSheet(); this.toast("Numéro enregistré : " + U.phoneDisplay(tel));
+    this._apresNumero(e, avait);
+  }
+  /** Après l'ajout d'un numéro : le message peut partir tout de suite. */
+  _apresNumero(e, avaitNumero) {
+    if (e.statut !== STATUT.EN_COURS) { this.closeSheet(); this.toast("Numéro enregistré : " + U.phoneDisplay(e.p)); return; }
+    const deja = (e.relances || []).some((r) => r.type === "whatsapp" || r.type === "sms");
+    const type = !avaitNumero && !deja ? "confirmation" : Messages.typePour(e, this.today);
+    this.sheet(`<div class="done"><div class="ok-ico">${ICON.check}</div>
+      <h3>Numéro enregistré</h3>
+      <p><b>${U.esc(U.title(e.n))}</b> · ${U.phoneDisplay(e.p)}</p>
+      <p class="muted small">Message prêt : ${U.esc(Messages.TYPES[type])}.</p>
+      <div class="msg-preview">${U.esc(Messages.texte(type, e, this.store.config))}</div>
+      <button class="btn wa block big" data-act="wa" data-id="${e.id}" data-type="${type}">${ICON.wa}<span>Envoyer par WhatsApp</span></button>
+      <button class="btn block" data-act="sms" data-id="${e.id}" data-type="${type}">✉️ <span>Envoyer par SMS</span></button>
+      <button class="btn ghost block" data-act="closeSheet">Plus tard</button></div>`);
   }
   async act_penPayee(d) {
     const e = structuredClone(this._eng(d.id));
@@ -496,14 +536,15 @@ class EngageApp {
     const t = EngagementRules.focus(e);
     this.sheet(`
       <h3>${U.esc(U.title(e.n))}</h3>
-      <p class="muted">${U.money(t?.montant || 0)} promis le ${U.fmtDate(t?.date)}</p>
+      <p class="muted">${U.money(EngagementRules.du(t))} à verser le ${U.fmtDate(t?.date)}${t && t.verse ? ` (déjà versé ${U.money(t.verse)})` : ""}</p>
       <div class="list-acts">
+        <button data-act="modifier" data-id="${e.id}">✏️ <span>Modifier l'engagement<small>Numéro, dates, montants, pénalité, note : corriger un oubli</small></span></button>
         <button data-act="payer" data-id="${e.id}">✅ <span>Le client a payé cette tranche<small>À faire si le paiement n'apparaît pas encore dans le fichier</small></span></button>
         <button data-act="reporterForm" data-id="${e.id}">📅 <span>Reporter la date<small>Le client demande un délai</small></span></button>
         <button data-act="visite" data-id="${e.id}">🚶 <span>Relance faite sur le terrain<small>Note qu'un agent est passé voir le client</small></span></button>
         <button data-act="sms" data-id="${e.id}">✉️ <span>Envoyer par SMS<small>Pour un client qui n'a pas WhatsApp${e.p ? " · " + U.phoneDisplay(e.p) : ""}</small></span></button>
         <button data-act="telForm" data-id="${e.id}">📞 <span>Modifier le numéro du client<small>Actuel : ${e.p ? U.phoneDisplay(e.p) : "aucun"}</small></span></button>
-        ${e.penalite && !e.penalite.payee ? `<button data-act="penPayee" data-id="${e.id}">⚖️ <span>Pénalité de fraude payée<small>${U.money(e.penalite.montant)} (${PENALITES[e.penalite.type]?.label || ""})</small></span></button>` : ""}
+        ${e.penalite && !e.penalite.payee ? `<button data-act="penPayee" data-id="${e.id}">⚖️ <span>Pénalité payée<small>${U.money(e.penalite.montant)} (${PENALITES[e.penalite.type]?.label || ""})</small></span></button>` : ""}
         <button data-act="waChoix" data-id="${e.id}">💬 <span>Choisir un autre message WhatsApp</span></button>
         <button data-act="nonTenu" data-id="${e.id}" class="danger">✂️ <span>Non tenu : envoyer en coupure<small>Le client n'a pas respecté son engagement</small></span></button>
         <button data-act="fiche" data-s="${U.esc(e.s)}">👤 <span>Voir la fiche du client</span></button>
@@ -523,7 +564,7 @@ class EngageApp {
   act_waChoix(d) {
     const e = this._eng(d.id);
     this.sheet(`<h3>Quel message envoyer ?</h3><div class="list-acts">
-      ${Object.entries(Messages.TYPES).map(([k, l]) => `<button data-act="wa" data-id="${e.id}" data-type="${k}">💬 <span>${l}<small>${U.esc(Messages.texte(k, e, this.store.config).slice(0, 90))}…</small></span></button>`).join("")}
+      ${Object.entries(Messages.TYPES).filter(([k]) => k !== "reste" || e.statut === STATUT.SOLDE).map(([k, l]) => `<button data-act="wa" data-id="${e.id}" data-type="${k}">💬 <span>${l}<small>${U.esc(Messages.texte(k, e, this.store.config).slice(0, 90))}…</small></span></button>`).join("")}
     </div>`);
   }
   act_nonTenu(d) {
@@ -543,7 +584,7 @@ class EngageApp {
     const e = this._eng(d.id); const t = EngagementRules.focus(e);
     const base = t.date > this.today ? t.date : this.today;
     this.sheet(`<h3>Reporter l'échéance</h3>
-      <p class="muted">Actuellement : ${U.fmtDate(t.date)} (${U.money(t.montant)})</p>
+      <p class="muted">Actuellement : ${U.fmtDate(t.date)} (${U.money(EngagementRules.du(t))})</p>
       <div class="chips">${[[2, "+2 jours"], [7, "+1 semaine"], [14, "+2 semaines"]].map(([n, l]) => `<button class="chip" data-act="setDate" data-target="rp-date" data-v="${U.addDays(base, n)}">${l}</button>`).join("")}
         <button class="chip" data-act="setDate" data-target="rp-date" data-v="${U.endOfMonth(this.today)}">Fin du mois</button></div>
       <label>Nouvelle date<input type="date" id="rp-date" min="${this.today}" value="${U.addDays(base, 7)}"></label>
@@ -573,11 +614,16 @@ class EngageApp {
     if (!r) return;
     r.classList.remove("open"); r.innerHTML = "";
     document.body.classList.remove("noscroll");
-    this._openFiche = null; this._form = null;
+    this._openFiche = null; this._form = null; this._mod = null;
   }
 
   /* ================= nouvel engagement ================= */
-  searcher() { return (this._search ||= new ClientSearch(this.store.clients)); }
+  searcher() {
+    if (this._search && this._searchFor === this.store.clients && this._searchVolet === this.volet) return this._search;
+    const l = this.volet === "tout" ? this.store.clients : this.store.clients.map((c) => Volet.client(c, this.volet)).filter(Boolean);
+    this._searchFor = this.store.clients; this._searchVolet = this.volet;
+    return (this._search = new ClientSearch(l));
+  }
   act_nouveau(d) {
     this._form = null;
     const nom = this._neMode === "nom";
@@ -595,7 +641,7 @@ class EngageApp {
     const q = document.getElementById("ne-q");
     q.addEventListener("input", () => this._renderPick(q.value));
     q.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); this._pickFirst(q.value); } });
-    if (d && d.s) { const c = this.store.clientMap().get(d.s); if (c) return this._formFor(c); }
+    if (d && d.s) { const c = this._clientV(d.s); if (c) return this._formFor(c); }
     setTimeout(() => q.focus(), 80);
     this._renderPick("");
   }
@@ -626,17 +672,19 @@ class EngageApp {
     if (r) this._formFor(r);
   }
   _clientRow(c, act) {
-    const ec = this.store.engagements.find((e) => e.s === c.s && e.statut === STATUT.EN_COURS);
+    const ec = this.store.engagements.find((e) => e.s === c.s && e.statut === STATUT.EN_COURS && this._vEng(e));
+    const rep = this.volet === "tout" ? Volet.repartition(c) : null;
     return `<button class="client-row" data-act="${act}" data-s="${U.esc(c.s)}">
       <span><b>${U.esc(U.title(c.n))}</b><small>Contrat ${U.esc(c.s)} · compteur ${U.esc(c.m || "—")}</small></span>
-      <span class="r"><b>${U.money(c.a)}</b>${ec ? '<small class="tag ok">engagement en cours</small>' : `<small>${c.f || ""} facture${c.f > 1 ? "s" : ""}</small>`}</span></button>`;
+      <span class="r"><b>${U.money(c.a)}</b>${ec ? '<small class="tag ok">engagement en cours</small>' : `<small>${c.f || ""} facture${c.f > 1 ? "s" : ""}${rep && rep.fraude ? (rep.conso ? " · conso et fraude" : " · fraude") : ""}</small>`}</span></button>`;
   }
-  act_pick(d) { const c = this.store.clientMap().get(d.s); if (c) this._formFor(c); }
+  act_pick(d) { const c = this._clientV(d.s); if (c) this._formFor(c); }
   act_manuel() {
     this._formFor({ s: "", n: "", m: "", p: "", a: 0, manuel: true });
   }
   _formFor(c, opts = {}) {
-    const existant = c.s ? this.store.engagements.filter((e) => e.s === c.s && e.statut === STATUT.EN_COURS) : [];
+    const existant = c.s ? this.store.engagements.filter((e) => e.s === c.s && e.statut === STATUT.EN_COURS && this._vEng(e)) : [];
+    const repart = !c.manuel && this.volet === "tout" ? Volet.repartition(c) : null;
     const d0 = U.addDays(this.today, 7);
     this._form = { c, tranches: [{ date: d0, montant: c.a }], verse: opts.verse || 0, pen: "", draftId: opts.draftId || null };
     const dates = [[U.addDays(this.today, 3), "+3 jours"], [d0, "+7 jours"], [U.endOfMonth(this.today), "Fin du mois"]];
@@ -652,10 +700,11 @@ class EngageApp {
           <small>Contrat ${U.esc(c.s)} · compteur ${U.esc(c.m || "—")}${c.z ? " · zone " + U.esc(c.z) : ""}</small>
           <div class="dette"><span>Dette dans le fichier</span><b>${U.money(c.a)}</b></div>
           <small>${c.f || "?"} facture(s) impayée(s)${c.d ? " · dernière échéance " + U.fmtDateLong(c.d) : ""}</small>
+          ${this.volet !== "tout" ? `<small>Volet <b>${Volet.LIBELLES[this.volet]}</b> uniquement</small>` : repart && repart.fraude ? `<small>Dont conso ${U.money(repart.conso)} · fraude ${U.money(repart.fraude)}</small>` : ""}
           ${this._alertes(c).reclamation ? `<small class="warn-t"><b>⚠️ Réclamation en cours sur une facture</b></small>` : ""}
           ${this._alertes(c).moratoire ? `<small class="warn-t">Moratoire : ${U.esc(c.mo || "oui")}</small>` : ""}
         </div>`}
-      ${ex ? `<div class="banner warn">Déjà un engagement en cours : ${U.money(exT?.montant || 0)} le ${U.fmtDate(exT?.date)}.
+      ${ex ? `<div class="banner warn">Déjà un engagement en cours : ${U.money(EngagementRules.du(exT))} le ${U.fmtDate(exT?.date)}.
         ${exT ? `<button class="btn primary block" data-act="payeConfirm" data-id="${ex.id}">✅ Il vient payer cette somme : marquer payé</button>` : ""}
         <label class="check"><input type="checkbox" id="f-remplacer" checked> Sinon, remplacer l'ancien engagement par ce nouveau</label></div>` : ""}
       <label>Téléphone du client (WhatsApp, SMS, appel)<input id="f-p" inputmode="tel" value="${U.esc(U.phoneDisplay(c.p))}" placeholder="6XX XX XX XX"></label>
@@ -670,7 +719,7 @@ class EngageApp {
       <p class="small" id="f-date-txt"></p>
       <details class="opts" id="f-opts">
         <summary>Plus d'options : pénalité, paiement en plusieurs fois, note</summary>
-        <h4>Pénalité de fraude</h4>
+        <h4>Pénalité</h4>
         <div class="chips" id="f-pen">
           <button class="chip on" data-act="pen" data-v="">Aucune</button>
           ${Object.entries(PENALITES).map(([k, p]) => `<button class="chip" data-act="pen" data-v="${k}">${p.label} ${U.money(p.montant)}</button>`).join("")}
@@ -786,16 +835,17 @@ class EngageApp {
       id: U.uid(), s: c.s, n: c.n, p: tel, z: c.z || "", detteInitiale: c.a, verseGuichet: Math.round(U.toNumber(document.getElementById("f-v").value)),
       detteActuelle: c.a, tranches: tr.map((t) => ({ id: U.uid(), date: t.date, montant: t.montant, statut: "attente" })),
       statut: STATUT.EN_COURS, note: document.getElementById("f-note").value.trim(), relances: [],
-      factures: Array.isArray(c.i) ? c.i.map((x) => ({ n: String(x[0]), a: x[1] })) : null, // objets : Firestore refuse les listes de listes
+      factures: Array.isArray(c.i) ? c.i.map((x) => ({ n: String(x[0]), a: x[1], t: Volet.typeFacture(x) })) : null, // objets : Firestore refuse les listes de listes
+      volet: this.volet !== "tout" ? this.volet : Array.isArray(c.i) && c.i.length ? Volet.deFactures(c.i.map((x) => ({ t: Volet.typeFacture(x) }))) || "conso" : "conso",
       penalite: f.pen ? { type: f.pen, montant: PENALITES[f.pen].montant, payee: !!document.getElementById("f-pen-paye")?.checked,
                           ...(document.getElementById("f-pen-paye")?.checked ? { payeeLe: now, par: this.store.user.nom } : {}) } : null,
       creePar: { uid: this.store.user.uid, nom: this.store.user.nom }, creeLe: now, majLe: now, manuel: !!c.manuel
     };
     const remplacer = document.getElementById("f-remplacer")?.checked;
-    const anciens = remplacer ? this.store.engagements.filter((x) => x.s === c.s && x.statut === STATUT.EN_COURS)
+    const anciens = remplacer ? this.store.engagements.filter((x) => x.s === c.s && x.statut === STATUT.EN_COURS && this._vEng(x))
       .map((x) => ({ ...structuredClone(x), statut: STATUT.ANNULE, annuleLe: now, remplacePar: e.id })) : [];
     try { await this.store.saveEngagements([...anciens, e]); }
-    catch (x) { return (err.textContent = "Enregistrement impossible : " + x.message); }
+    catch (x) { console.error(x); return (err.textContent = "Enregistrement impossible. " + U.messageErreur(x)); }
     if (f.draftId) this.store.deleteDraft(f.draftId).catch(() => {});
     const body = document.querySelector("#sheet-root .sheet-body");
     body.innerHTML = `
@@ -805,8 +855,10 @@ class EngageApp {
         <p class="muted small">Tous les agents le voient. Rappel automatique 2 jours avant.</p>
         ${e.p ? `<p class="small">Numéro du client : <b>${U.phoneDisplay(e.p)}</b></p>
           <button class="btn wa block big" data-act="wa" data-id="${e.id}" data-type="confirmation">${ICON.wa}<span>Confirmation par WhatsApp</span></button>
-          <button class="btn block" data-act="sms" data-id="${e.id}" data-type="confirmation">✉️ <span>Confirmation par SMS (client sans WhatsApp)</span></button>` : `<p class="banner warn">Pas de numéro : pensez à demander le numéro du client.</p>`}
+          <button class="btn block" data-act="sms" data-id="${e.id}" data-type="confirmation">✉️ <span>Confirmation par SMS (client sans WhatsApp)</span></button>` : `<p class="banner warn">Pas de numéro : demandez-le au client, puis ajoutez-le ici.</p>
+          <button class="btn primary block" data-act="telForm" data-id="${e.id}">📞 Ajouter le numéro du client</button>`}
         <button class="btn ghost block" data-act="closeSheet">Terminer</button>
+        <button class="link" data-act="modifier" data-id="${e.id}">✏️ Corriger cet engagement</button>
         <button class="link" data-act="nouveau">+ Noter un autre engagement</button>
       </div>`;
   }
@@ -814,6 +866,7 @@ class EngageApp {
   /* ================= onglet Clients ================= */
   view_clients() {
     return `
+      ${this._voletBar()}
       <input id="cl-q" class="search" placeholder="Nom, contrat ou compteur…" value="${U.esc(this.query)}" autocomplete="off" enterkeyhint="search">
       <div id="cl-res"></div>`;
   }
@@ -826,14 +879,14 @@ class EngageApp {
     const box = document.getElementById("cl-res"); if (!box) return;
     if (U.norm(this.query).length >= 2) {
       const res = this.searcher().find(this.query, 50);
-      const horsFichier = this.store.engagements.filter((e) => !this.store.clientMap().has(e.s) && (U.norm(e.n).includes(U.norm(this.query)) || e.s.includes(this.query.trim())));
+      const horsFichier = this._engs().filter((e) => !this.store.clientMap().has(e.s) && (U.norm(e.n).includes(U.norm(this.query)) || e.s.includes(this.query.trim())));
       const vus = new Set();
       box.innerHTML = (res.map((c) => this._clientRow(c, "fiche")).join("") +
         horsFichier.filter((e) => !vus.has(e.s) && vus.add(e.s)).map((e) => `<button class="client-row" data-act="fiche" data-s="${U.esc(e.s)}"><span><b>${U.esc(U.title(e.n))}</b><small>Contrat ${U.esc(e.s)} · plus dans le fichier d'impayés</small></span><span class="r"><small class="tag ok">à jour</small></span></button>`).join(""))
         || `<p class="muted">Aucun client trouvé.</p>`;
       return;
     }
-    const recents = [...this.store.engagements].filter((e) => e.statut !== STATUT.ANNULE).sort((a, b) => b.creeLe.localeCompare(a.creeLe)).slice(0, 25);
+    const recents = [...this._engs()].filter((e) => e.statut !== STATUT.ANNULE).sort((a, b) => String(b.creeLe).localeCompare(String(a.creeLe))).slice(0, 25);
     box.innerHTML = `<p class="muted small">${this.store.clients.length.toLocaleString("fr-FR")} clients en impayé dans le fichier. Derniers engagements notés :</p>` +
       (recents.map((e) => this._engRow(e)).join("") || `<p class="muted">Aucun engagement pour l'instant.</p>`);
   }
@@ -841,15 +894,18 @@ class EngageApp {
     const t = EngagementRules.focus(e);
     const b = EngagementRules.bucket(e, this.today);
     return `<button class="client-row" data-act="fiche" data-s="${U.esc(e.s)}">
-      <span><b>${U.esc(U.title(e.n))}</b><small>${t ? U.money(t.montant) + " le " + U.fmtDate(t.date) : "Tout payé"} · par ${U.esc(e.creePar?.nom || "?")}</small></span>
+      <span><b>${U.esc(U.title(e.n))}</b><small>${t ? U.money(EngagementRules.du(t)) + " le " + U.fmtDate(t.date) : "Tout payé"}${this.volet === "tout" && Volet.deEngagement(e) !== "conso" ? " · " + Volet.LIBELLES[Volet.deEngagement(e)] : ""} · par ${U.esc(e.creePar?.nom || "?")}</small></span>
       <span class="r"><small class="st ${e.statut} ${b || ""}">${e.statut === STATUT.EN_COURS && b === "retard" ? "En retard" : LIBELLE_STATUT[e.statut]}</small></span></button>`;
   }
   act_fiche(d) { this._renderFiche(d.s); }
   _renderFiche(s, silent) {
     this._openFiche = s;
-    const c = this.store.clientMap().get(s);
-    const engs = this.store.engagements.filter((e) => e.s === s && e.statut !== STATUT.ANNULE).sort((a, b) => b.creeLe.localeCompare(a.creeLe));
-    const ref = c || engs[0];
+    const cTout = this.store.clientMap().get(s);
+    const c = this._clientV(s);
+    const tousEngs = this.store.engagements.filter((e) => e.s === s && e.statut !== STATUT.ANNULE).sort((a, b) => String(b.creeLe).localeCompare(String(a.creeLe)));
+    const engs = tousEngs.filter((e) => this._vEng(e));
+    const caches = tousEngs.length - engs.length;
+    const ref = c || cTout || engs[0] || tousEngs[0];
     if (!ref) return;
     const fi = Stats.fiabilite(engs);
     const tel = c?.p || engs.find((e) => e.p)?.p || "";
@@ -857,18 +913,36 @@ class EngageApp {
       <div class="sheet-head"><h3>${U.esc(U.title(ref.n))}</h3><button class="x" data-act="closeSheet">✕</button></div>
       <div class="client-box">
         <small>Contrat ${U.esc(s)}${c?.m ? " · compteur " + U.esc(c.m) : ""}${c?.z ? " · zone " + U.esc(c.z) : ""}</small>
-        <div class="dette"><span>${c ? "Dette dans le fichier" : "Plus dans le fichier d'impayés"}</span><b>${c ? U.money(c.a) : "0 F"}</b></div>
+        <div class="dette"><span>${c ? (this.volet === "tout" ? "Dette dans le fichier" : "Dette " + Volet.LIBELLES[this.volet]) : cTout ? "Rien dans le volet " + Volet.LIBELLES[this.volet] : "Plus dans le fichier d'impayés"}</span><b>${c ? U.money(c.a) : "0 F"}</b></div>
+        ${c && this.volet === "tout" && Volet.repartition(c).fraude ? `<small>Dont conso ${U.money(Volet.repartition(c).conso)} · fraude ${U.money(Volet.repartition(c).fraude)}</small>` : ""}
         ${c ? `<small>${c.f || "?"} facture(s)${c.d ? " · dernière échéance " + U.fmtDateLong(c.d) : ""}${c.mo ? " · moratoire : " + U.esc(c.mo) : ""}</small>` : ""}
         ${tel ? `<small>Téléphone : <a href="${U.telLink(tel)}">${U.phoneDisplay(tel)}</a></small>` : ""}
       </div>
       ${c ? this._ficheFactures(c) : ""}
       <div class="fiab">${fi.total ? `<b>${fi.tenus}/${fi.total}</b> engagement(s) tenu(s)` : "Aucun engagement terminé"}${fi.reports ? ` · ${fi.reports} report(s)` : ""}</div>
       ${c ? `<button class="btn primary block" data-act="nouveau" data-s="${U.esc(s)}">+ Nouvel engagement</button>` : ""}
+      ${this._resteDuBloc(engs, c)}
       <h4>Historique</h4>
-      ${engs.map((e) => this._engDetail(e)).join("") || `<p class="muted">Aucun engagement.</p>`}`;
+      ${engs.map((e) => this._engDetail(e)).join("") || `<p class="muted">Aucun engagement.</p>`}
+      ${caches ? `<p class="muted small">${caches} engagement(s) d'un autre volet caché(s). Choisissez « Tout » pour les voir.</p>` : ""}`;
     if (silent && !document.querySelector("#sheet-root .sheet")) return;
     if (silent) document.querySelector("#sheet-root .sheet-body").innerHTML = html;
     else { this.sheet(html, "tall"); this._openFiche = s; }
+  }
+  /** Engagement tenu mais factures antérieures encore dues : message clair pour le reste. */
+  _resteDuBloc(engs, c) {
+    const e = engs[0];
+    const reste = ResteDu.pour(e, engs, c, this.volet);
+    if (!reste) return "";
+    return `<div class="banner info">Engagement tenu ✓. Le client doit encore <b>${U.money(reste)}</b> de factures antérieures : il ne figure plus dans les relances.
+      <div class="row-btns tight"><button class="btn wa" data-act="wa" data-id="${e.id}" data-type="reste" ${U.phone(e.p) ? "" : "disabled"}>${ICON.wa}<span>Message pour le reste</span></button>
+      <button class="btn" data-act="sms" data-id="${e.id}" data-type="reste" ${U.phone(e.p) ? "" : "disabled"}>✉️ <span>SMS</span></button></div></div>`;
+  }
+  /** Engagement prêt pour le message choisi (le message « reste » reprend la dette actuelle du fichier). */
+  _pourMessage(e, type) {
+    if (type !== "reste") return e;
+    const engs = this.store.engagements.filter((x) => x.s === e.s && x.statut !== STATUT.ANNULE);
+    return { ...e, detteActuelle: ResteDu.pour(e, engs, this.store.clientMap().get(e.s), this.volet) || e.detteActuelle || 0 };
   }
   _engDetail(e) {
     const b = EngagementRules.bucket(e, this.today);
@@ -877,17 +951,20 @@ class EngageApp {
         <small>Noté le ${U.fmtDateTime(e.creeLe)} par ${U.esc(e.creePar?.nom || "?")}</small></div>
       <small>Dette au départ ${U.money(e.detteInitiale)}${e.verseGuichet ? ` · versé au guichet ${U.money(e.verseGuichet)}` : ""}${e.payeDetecte ? ` · payé détecté ${U.money(e.payeDetecte)}${e.methode === "factures" ? " (par facture)" : ""}` : ""}</small>
       <ul class="tr-list">${e.tranches.map((t) => `<li class="${t.statut === "paye" ? "paye" : t.date < this.today ? "retard" : ""}">
-        <span>${U.fmtDate(t.date)}</span><b>${U.money(t.montant)}</b>
-        <em>${t.statut === "paye" ? (t.source === "auto" ? "payée (fichier)" : "payée") : t.date < this.today ? "en retard" : "à venir"}${(t.reports || []).length ? ` · reportée ${(t.reports || []).length}×` : ""}</em></li>`).join("")}</ul>
+        <span>${U.fmtDate(t.date)}</span><b>${U.money(t.statut === "paye" ? t.montant : EngagementRules.du(t))}</b>
+        <em>${t.statut === "paye" ? (t.source === "auto" ? "payée (fichier)" : "payée") : (t.verse ? `reste à verser · déjà versé ${U.money(t.verse)} · ` : "") + (t.date < this.today ? "en retard" : "à venir")}${(t.reports || []).length ? ` · reportée ${(t.reports || []).length}×` : ""}</em></li>`).join("")}</ul>
       ${e.p ? `<small>Numéro : ${U.phoneDisplay(e.p)}</small>` : ""}
-      ${e.penalite ? `<small class="${e.penalite.payee ? "ok-t" : "warn-t"}">Pénalité de fraude (${PENALITES[e.penalite.type]?.label || ""}) : ${U.money(e.penalite.montant)} · ${e.penalite.payee ? "payée" : "non payée"}</small>` : ""}
+      ${e.penalite ? `<small class="${e.penalite.payee ? "ok-t" : "warn-t"}">Pénalité (${PENALITES[e.penalite.type]?.label || ""}) : ${U.money(e.penalite.montant)} · ${e.penalite.payee ? "payée" : "non payée"}</small>` : ""}
+      ${(e.plus || []).reduce((x, p) => x + p.montant, 0) > 0 ? `<small class="ok-t">Le client a versé ${U.money((e.plus || []).reduce((x, p) => x + p.montant, 0))} de plus que promis.</small>` : ""}
       ${e.note ? `<small>Note : ${U.esc(e.note)}</small>` : ""}
+      ${(e.modifs || []).length ? `<details><summary>${e.modifs.length} modification(s)</summary><ul class="rel">${e.modifs.map((m) => `<li>${U.fmtDateTime(m.le)} · ${U.esc(m.par)} · ${U.esc(m.quoi)}</li>`).join("")}</ul></details>` : ""}
       ${(e.relances || []).length ? `<details><summary>${e.relances.length} relance(s)</summary><ul class="rel">${e.relances.map((r) => `<li>${U.fmtDateTime(r.le)} · ${U.esc(r.par)} · ${r.type === "whatsapp" ? "WhatsApp (" + (Messages.TYPES[r.msg] || "") + ")" : r.type === "sms" ? "SMS (" + (Messages.TYPES[r.msg] || "") + ")" : r.type}</li>`).join("")}</ul></details>` : ""}
       ${e.statut === STATUT.EN_COURS ? `<div class="acts">
           <button class="btn wa" data-act="wa" data-id="${e.id}" ${U.phone(e.p) ? "" : "disabled"}>${ICON.wa}<span>WhatsApp</span></button>
           <button class="btn" data-act="appel" data-id="${e.id}" ${U.phone(e.p) ? "" : "disabled"}>${ICON.tel}<span>Appeler</span></button>
           <button class="btn icon" data-act="plus" data-id="${e.id}">${ICON.more}</button></div>` : ""}
       ${e.statut === STATUT.NON_TENU ? `<button class="link" data-act="rouvrir" data-id="${e.id}">Remettre en cours</button>` : ""}
+      <button class="link" data-act="modifier" data-id="${e.id}">✏️ Modifier cet engagement</button>
     </div>`;
   }
   async act_rouvrir(d) {
@@ -895,14 +972,167 @@ class EngageApp {
     await this.store.saveEngagement(e); this.toast("Engagement remis en cours.");
   }
 
+  /* ================= modifier un engagement déjà enregistré ================= */
+  act_modifier(d) {
+    const e = this._eng(d.id);
+    if (!e) return this.toast("Cet engagement n'existe plus.", "err");
+    if (e.statut === STATUT.ANNULE) return this.toast("Cet engagement a été remplacé : modifiez le nouveau.", "err");
+    const c = this.store.clientMap().get(e.s);
+    const autres = c ? U.phones(c.p).filter((x) => x !== e.p) : [];
+    this._mod = {
+      id: e.id, pen: e.penalite ? e.penalite.type : "",
+      tranches: e.tranches.map((t) => ({ id: t.id || U.uid(), date: t.date, du: t.statut === "paye" ? t.montant : EngagementRules.du(t), verse: t.statut === "paye" ? 0 : t.verse || 0, paye: t.statut === "paye" }))
+    };
+    this.sheet(`
+      <div class="sheet-head"><h3>Modifier l'engagement</h3><button class="x" data-act="closeSheet">✕</button></div>
+      <div class="client-box"><b>${U.esc(U.title(e.n))}</b><small>Contrat ${U.esc(e.s)} · ${U.esc(LIBELLE_STATUT[e.statut] || "")} · noté le ${U.esc(U.fmtDateTime(e.creeLe))}</small></div>
+      ${e.manuel ? `<label>Nom du client<input id="m-n" value="${U.esc(e.n)}"></label>
+        <label>N° de contrat<input id="m-s" inputmode="numeric" value="${U.esc(e.s)}"></label>` : ""}
+      <label>Téléphone du client<input id="m-p" inputmode="tel" value="${U.esc(U.phoneDisplay(e.p))}" placeholder="6XX XX XX XX"></label>
+      ${autres.length ? `<div class="chips"><span class="muted small">Dans le fichier :</span>${autres.map((x) => `<button class="chip" data-act="modTel" data-v="${U.phoneDisplay(x)}">${U.phoneDisplay(x)}</button>`).join("")}</div>` : ""}
+      <label>Versé au guichet le jour de l'engagement (F)<input id="m-v" inputmode="numeric" value="${e.verseGuichet || ""}" placeholder="0"></label>
+      <h4>Tranches</h4>
+      <p class="muted small">Le montant affiché est ce qui reste à verser. Cochez « payée » si le client a réglé.</p>
+      <div id="m-tranches"></div>
+      <button class="btn block" data-act="modAjout">+ Ajouter une tranche</button>
+      <h4>Pénalité</h4>
+      <div class="chips" id="m-pen">
+        <button class="chip ${!e.penalite ? "on" : ""}" data-act="modPen" data-v="">Aucune</button>
+        ${Object.entries(PENALITES).map(([k, p]) => `<button class="chip ${e.penalite && e.penalite.type === k ? "on" : ""}" data-act="modPen" data-v="${k}">${p.label} ${U.money(p.montant)}</button>`).join("")}
+      </div>
+      <label class="check" id="m-pen-paye-box" ${e.penalite ? "" : "hidden"}><input type="checkbox" id="m-pen-paye" ${e.penalite && e.penalite.payee ? "checked" : ""}> Pénalité payée</label>
+      ${e.statut === STATUT.NON_TENU ? `<label class="check"><input type="checkbox" id="m-rouvrir"> Remettre l'engagement en cours (il n'ira plus en coupure)</label>` : ""}
+      <label>Note<input id="m-note" value="${U.esc(e.note || "")}" placeholder="ex. attend son salaire"></label>
+      <p class="err" id="m-err"></p>
+      <div class="sticky-save"><button class="btn primary block big" data-act="modOk" data-id="${e.id}">Enregistrer les modifications</button></div>`, "tall");
+    this._renderModTranches();
+  }
+  act_modTel(d) { const i = document.getElementById("m-p"); if (i) i.value = d.v; }
+  act_modPen(d) {
+    if (!this._mod) return;
+    this._mod.pen = d.v || "";
+    document.querySelectorAll("#m-pen .chip").forEach((c) => c.classList.toggle("on", (c.dataset.v || "") === this._mod.pen));
+    const box = document.getElementById("m-pen-paye-box"); if (box) box.hidden = !this._mod.pen;
+  }
+  act_modAjout() {
+    const m = this._mod; if (!m) return;
+    if (m.tranches.length >= 12) return this.toast("12 tranches au maximum.", "err");
+    const der = m.tranches[m.tranches.length - 1];
+    const base = der && der.date > this.today ? der.date : this.today;
+    m.tranches.push({ id: U.uid(), date: U.addDays(base, 7), du: 0, verse: 0, paye: false, nouvelle: true });
+    this._renderModTranches();
+  }
+  act_modSuppr(d) {
+    const m = this._mod; if (!m) return;
+    if (m.tranches.length <= 1) return this.toast("Il faut garder au moins une tranche.", "err");
+    m.tranches.splice(Number(d.i), 1);
+    this._renderModTranches();
+  }
+  _renderModTranches() {
+    const box = document.getElementById("m-tranches"); if (!box || !this._mod) return;
+    const m = this._mod;
+    box.innerHTML = m.tranches.map((t, i) => `
+      <div class="tranche mod ${t.paye ? "paye" : ""}">
+        <span class="n">${i + 1}</span>
+        <input type="date" value="${U.esc(t.date)}" data-i="${i}" data-f="date" aria-label="Date de la tranche ${i + 1}">
+        <input inputmode="numeric" value="${t.du || ""}" data-i="${i}" data-f="du" placeholder="Montant" aria-label="Montant de la tranche ${i + 1}">
+        <label class="check mini"><input type="checkbox" data-i="${i}" data-f="paye" ${t.paye ? "checked" : ""}> payée</label>
+        <button class="btn icon mini" data-act="modSuppr" data-i="${i}" aria-label="Retirer la tranche ${i + 1}">✕</button>
+        ${t.verse ? `<small class="ok-t">Déjà versé ${U.money(t.verse)} sur cette tranche</small>` : ""}
+      </div>`).join("");
+    box.querySelectorAll("input").forEach((inp) => inp.addEventListener(inp.type === "checkbox" ? "change" : "input", () => {
+      const t = m.tranches[inp.dataset.i]; if (!t) return;
+      if (inp.dataset.f === "date") t.date = inp.value;
+      else if (inp.dataset.f === "du") t.du = Math.round(U.toNumber(inp.value));
+      else { t.paye = inp.checked; inp.closest(".tranche").classList.toggle("paye", inp.checked); }
+    }));
+  }
+  async act_modOk(d) {
+    const e0 = this._eng(d.id), m = this._mod, err = document.getElementById("m-err");
+    if (!e0 || !m) return this.closeSheet();
+    const e = structuredClone(e0);
+    const now = new Date().toISOString(), par = this.store.user.nom;
+    const quoi = [];
+    if (e.manuel) {
+      const n = document.getElementById("m-n").value.trim(), s = document.getElementById("m-s").value.replace(/\D/g, "");
+      if (!n || !s) return (err.textContent = "Indiquez le nom et le n° de contrat.");
+      if (n !== e.n) { quoi.push("nom"); e.n = n; }
+      if (s !== e.s) { quoi.push("contrat"); e.s = s; }
+    }
+    const brut = document.getElementById("m-p").value.trim(), tel = U.phone(brut);
+    if (brut && !tel) return (err.textContent = "Numéro de téléphone invalide (9 chiffres commençant par 6).");
+    const avaitNumero = !!U.phone(e.p);
+    if ((tel || "") !== (e.p || "")) {
+      e.historiqueTel = [...(e.historiqueTel || []), { ancien: e.p || "", le: now, par }];
+      e.p = tel; quoi.push(tel ? (avaitNumero ? "numéro changé" : "numéro ajouté") : "numéro retiré");
+    }
+    const v = Math.round(U.toNumber(document.getElementById("m-v").value));
+    if (v < 0) return (err.textContent = "Le versement au guichet ne peut pas être négatif.");
+    if (v !== (e.verseGuichet || 0)) { e.verseGuichet = v; quoi.push("versé au guichet"); }
+    // Tranches
+    if (!m.tranches.length) return (err.textContent = "Il faut au moins une tranche.");
+    if (m.tranches.some((t) => !/^\d{4}-\d{2}-\d{2}$/.test(t.date || ""))) return (err.textContent = "Chaque tranche doit avoir une date.");
+    if (m.tranches.some((t) => !(t.du > 0) && !t.paye)) return (err.textContent = "Chaque tranche à payer doit avoir un montant.");
+    if (m.tranches.some((t) => t.paye && !(t.du > 0))) return (err.textContent = "Indiquez le montant de chaque tranche payée.");
+    const anciennes = new Map(e.tranches.map((t) => [t.id, t]));
+    const nouvelles = m.tranches.map((x) => {
+      const t = { ...(anciennes.get(x.id) || { id: x.id, statut: "attente" }) };
+      const avant = JSON.stringify([t.date, t.statut === "paye" ? t.montant : EngagementRules.du(t), t.statut]);
+      t.date = x.date;
+      if (x.paye) {
+        t.montant = x.du;
+        if (t.statut !== "paye") { t.statut = "paye"; t.payeLe = now; t.source = "manuel"; t.par = par; delete t.verse; }
+      } else {
+        t.montant = x.du + (x.verse || 0); // le montant affiché est le reste : on garde l'acompte déjà reçu
+        if (t.statut === "paye") { t.statut = "attente"; delete t.payeLe; delete t.source; delete t.par; }
+      }
+      if (!anciennes.has(x.id)) quoi.push("tranche ajoutée");
+      else if (avant !== JSON.stringify([t.date, t.statut === "paye" ? t.montant : EngagementRules.du(t), t.statut])) quoi.push("tranche " + (m.tranches.indexOf(x) + 1));
+      return t;
+    }).sort((a, b) => a.date.localeCompare(b.date));
+    if (nouvelles.length < e.tranches.length) quoi.push("tranche retirée");
+    e.tranches = nouvelles;
+    // Pénalité
+    const penPaye = !!document.getElementById("m-pen-paye")?.checked;
+    if ((m.pen || "") !== (e.penalite ? e.penalite.type : "")) {
+      e.penalite = m.pen ? { type: m.pen, montant: PENALITES[m.pen].montant, payee: penPaye, ...(penPaye ? { payeeLe: now, par } : {}) } : null;
+      quoi.push(m.pen ? "pénalité" : "pénalité retirée");
+    } else if (e.penalite && penPaye !== !!e.penalite.payee) {
+      e.penalite = { ...e.penalite, payee: penPaye, ...(penPaye ? { payeeLe: now, par } : { payeeLe: null, par: null }) };
+      quoi.push(penPaye ? "pénalité payée" : "pénalité non payée");
+    }
+    const note = document.getElementById("m-note").value.trim();
+    if (note !== (e.note || "")) { e.note = note; quoi.push("note"); }
+    if (document.getElementById("m-rouvrir")?.checked) { EngagementRules.rouvrir(e); quoi.push("remis en cours"); }
+    EngagementRules.recalculerStatut(e);
+    if (!quoi.length) { this.closeSheet(); return this.toast("Aucune modification."); }
+    e.modifs = [...(e.modifs || []), { le: now, par, quoi: [...new Set(quoi)].join(", ") }];
+    e.majLe = now;
+    try { await this.store.saveEngagement(e); }
+    catch (x) { console.error(x); return (err.textContent = "Modification non enregistrée. " + U.messageErreur(x)); }
+    this._mod = null;
+    if (tel && !avaitNumero) return this._apresNumero(e, false);
+    this.closeSheet();
+    this.toast(e.statut === STATUT.SOLDE ? "Modifications enregistrées : engagement soldé." : "Modifications enregistrées.");
+  }
+
   /* ================= onglet Bilan ================= */
   view_bilan() {
-    const s = Stats.calc(this.store.engagements, this.today);
+    const onglets = `${this._voletBar()}
+      <div class="seg bilan-vue" role="group" aria-label="Vue du bilan">
+        <button class="${this.bilanVue === "resume" ? "on" : ""}" data-act="bilanVue" data-v="resume">Résumé</button>
+        <button class="${this.bilanVue === "rapport" ? "on" : ""}" data-act="bilanVue" data-v="rapport">Rapport détaillé</button></div>`;
+    return onglets + (this.bilanVue === "rapport" ? this._rapport() : this._bilanResume());
+  }
+  act_bilanVue(d) { this.bilanVue = d.v === "rapport" ? "rapport" : "resume"; this.renderView(); }
+  _bilanResume() {
+    const engs = this._engs();
+    const s = Stats.calc(engs, this.today);
     const F = { en_cours: "En cours", retard: "En retard", solde: "Soldés", non_tenu: "Non tenus" };
-    const list = this.store.engagements.filter((e) => {
+    const list = engs.filter((e) => {
       if (this.bilanFiltre === "retard") return EngagementRules.bucket(e, this.today) === "retard";
       return e.statut === this.bilanFiltre;
-    }).sort((a, b) => (EngagementRules.focus(a)?.date || b.creeLe).localeCompare(EngagementRules.focus(b)?.date || a.creeLe));
+    }).sort((a, b) => String(EngagementRules.focus(a)?.date || b.creeLe).localeCompare(String(EngagementRules.focus(b)?.date || a.creeLe)));
     const agents = Object.entries(s.parAgent).sort((a, b) => b[1].crees - a[1].crees);
     return `
       ${this._resultats()}
@@ -913,7 +1143,7 @@ class EngageApp {
         <div class="tile good"><span>Récupéré grâce aux engagements</span><b>${U.money(s.total)}</b><small>dont ${U.money(s.guichet)} versés au guichet · ${s.soldes} soldé(s)</small></div>
         <div class="tile bad"><span>En retard</span><b>${s.retard}</b><small>${U.money(s.montantRetard)} · ${s.nonTenus} non tenu(s)</small></div>
         <div class="tile"><span>Attendu sous 7 jours</span><b>${U.money(s.montantSemaine)}</b><small>dont ${U.money(s.montantJour)} aujourd'hui</small></div>
-        <div class="tile"><span>Pénalités de fraude</span><b>${U.money(s.pen.montantPaye)}</b><small>${s.pen.payees}/${s.pen.n} payée(s) · ${U.money(s.pen.montantAttente)} en attente</small></div>
+        <div class="tile"><span>Pénalités</span><b>${U.money(s.pen.montantPaye)}</b><small>${s.pen.payees}/${s.pen.n} payée(s) · ${U.money(s.pen.montantAttente)} en attente</small></div>
         <div class="tile"><span>Notés ces 7 derniers jours</span><b>${s.crees7j}</b><small>engagements</small></div>
       </div>
       ${agents.length ? `<h4>Par agent</h4><table class="tbl"><tr><th>Agent</th><th>Notés</th><th>Soldés</th><th>Non tenus</th><th>Récupéré</th></tr>
@@ -926,7 +1156,7 @@ class EngageApp {
   }
   /** Bloc « résultats » : ce qui convainc une hiérarchie (montant récupéré, promesses tenues, évolution). */
   _resultats() {
-    const r = Resultats.calc(this.store.engagements, this.today);
+    const r = Resultats.calc(this._engs(), this.today);
     const MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
     const mois = MOIS[U.parseISO(this.today).getMonth()];
     const court = (n) => n >= 1e6 ? (n / 1e6).toLocaleString("fr-FR", { maximumFractionDigits: 1 }) + " M" : n >= 1e3 ? Math.round(n / 1e3) + " k" : String(n);
@@ -948,10 +1178,95 @@ class EngageApp {
       <button class="btn block" data-act="partagerBilan">📤 Partager ce bilan (WhatsApp, e-mail…)</button>
     </section>`;
   }
+  /* ---- rapport détaillé ---- */
+  _calcRapport() {
+    const ref = this.store.reference;
+    const code = this.rapportPeriode === "reference" && !ref ? "mois" : this.rapportPeriode;
+    const p = Rapport.periode(code, this.today, ref && ref.le);
+    const r = Rapport.calc(this._engs(), p);
+    r.reference = ref ? Reference.comparer(ref, this.store.clients, this.store.engagements.filter((e) => this._vEng(e)), this.volet) : null;
+    const titre = Rapport.PERIODES[code] + (p.du ? ` (${U.fmtDateLong(p.du)}${p.du !== p.au ? " au " + U.fmtDateLong(p.au) : ""})` : "") + (this.volet !== "tout" ? " · " + Volet.LIBELLES[this.volet] : "");
+    return { r, code, titre };
+  }
+  _rapport() {
+    const { r, code, titre } = this._calcRapport();
+    const ref = this.store.reference;
+    const pct = (x) => (x === null || x === undefined ? "—" : x + " %");
+    const E = r.encaissements;
+    return `
+      <div class="chips">${Object.entries(Rapport.PERIODES).filter(([k]) => k !== "reference" || ref).map(([k, l]) => `<button class="chip ${code === k ? "on" : ""}" data-act="rapportPeriode" data-v="${k}">${l}</button>`).join("")}</div>
+      <p class="muted small">${U.esc(titre)}</p>
+      <section class="panel">
+        <h3>Encaissements</h3>
+        <div class="tiles">
+          <div class="tile good"><span>Total encaissé</span><b>${U.money(E.total)}</b><small>${E.lignes.length} paiement(s)</small></div>
+          <div class="tile"><span>Versé au guichet</span><b>${U.money(E.guichet)}</b><small>le jour de l'engagement</small></div>
+          <div class="tile"><span>Tranches et acomptes</span><b>${U.money(E.tranches + E.plus)}</b><small>${E.plus ? `dont ${U.money(E.plus)} au-delà des promesses` : "payés après l'engagement"}</small></div>
+          <div class="tile"><span>Pénalités</span><b>${U.money(E.penalites)}</b><small>payées</small></div>
+        </div>
+        ${E.parJour.length ? `<details><summary>Par jour (${E.parJour.length})</summary><table class="tbl">${E.parJour.map((j) => `<tr><td>${U.esc(U.fmtDate(j.date))}</td><td><b>${U.money(j.montant)}</b></td></tr>`).join("")}</table></details>` : ""}
+        ${E.lignes.length ? `<details><summary>Détail des paiements</summary><table class="tbl small"><tr><th>Date</th><th>Client</th><th>Montant</th></tr>${E.lignes.slice(0, 200).map((l) => `<tr><td>${U.esc(U.fmtDateLong(l.date))}</td><td>${U.esc(U.title(l.n))}<br><small>${U.esc(l.nature)}${l.par ? " · " + U.esc(l.par) : ""}</small></td><td><b>${U.money(l.montant)}</b></td></tr>`).join("")}</table>${E.lignes.length > 200 ? `<p class="muted small">Les ${E.lignes.length - 200} autres sont dans l'export Excel.</p>` : ""}</details>` : `<p class="muted small">Aucun paiement sur cette période.</p>`}
+      </section>
+      <section class="panel">
+        <h3>Montants épongés</h3>
+        <div class="tiles"><div class="tile good"><span>Engagements soldés</span><b>${r.eponges.n}</b><small>${U.money(r.eponges.total)} réglés au total</small></div></div>
+        ${r.eponges.lignes.length ? `<details><summary>Voir les clients soldés</summary><table class="tbl small"><tr><th>Soldé le</th><th>Client</th><th>Montant</th></tr>${r.eponges.lignes.slice(0, 200).map((l) => `<tr><td>${U.esc(U.fmtDateLong(l.date))}</td><td>${U.esc(U.title(l.n))}<br><small>Contrat ${U.esc(l.s)}</small></td><td><b>${U.money(l.montant)}</b></td></tr>`).join("")}</table></details>` : ""}
+      </section>
+      <section class="panel">
+        <h3>Qui a relancé</h3>
+        ${r.relances.length ? `<table class="tbl"><tr><th>Agent</th><th>Relances</th><th>Clients</th><th>Encaissé après</th></tr>
+          ${r.relances.map((a) => `<tr><td>${U.esc(a.nom)}<br><small>${[a.whatsapp ? a.whatsapp + " WhatsApp" : "", a.sms ? a.sms + " SMS" : "", a.appel ? a.appel + " appel(s)" : "", a.visite ? a.visite + " visite(s)" : ""].filter(Boolean).join(" · ")}</small></td><td>${a.total}</td><td>${a.clients}</td><td><b>${U.money(a.encaisse)}</b></td></tr>`).join("")}</table>
+          <p class="muted small">« Encaissé après » : chaque paiement est compté pour le dernier agent qui a relancé le client avant ce paiement.</p>` : `<p class="muted small">Aucune relance sur cette période.</p>`}
+      </section>
+      <section class="panel">
+        <h3>Relancés ou seulement enregistrés</h3>
+        <table class="tbl"><tr><th></th><th>Clients</th><th>Encaissé</th><th>Tenus</th></tr>
+          ${r.groupes.map((g, i) => `<tr class="${i === r.groupes.length - 1 ? "total" : ""}"><td>${U.esc(g.libelle)}<br><small>moyenne ${U.money(g.moyenne)} par client</small></td><td>${g.n}</td><td><b>${U.money(g.encaisse)}</b></td><td>${pct(g.taux)}</td></tr>`).join("")}</table>
+        <p class="muted small">Compare ce que rapportent les clients relancés à ceux qui ont seulement été enregistrés.</p>
+      </section>
+      ${this._blocReference(r.reference)}
+      <div class="row-btns"><button class="btn" data-act="rapportPartager">📤 Partager</button><button class="btn" data-act="rapportExport">⬇ Excel</button></div>
+      <div class="spacer"></div>`;
+  }
+  _blocReference(R) {
+    if (!R) {
+      const m = this.store.referenceMeta;
+      return `<section class="panel"><h3>Base de référence</h3><p class="muted small">${m && m.desactiveLe ? `Aucune base active (la dernière a été désactivée le ${U.esc(U.fmtDateTime(m.desactiveLe))}).` : "Aucune base de référence active."} ${this.store.isAdmin ? "Activez-la dans Admin quand vous voulez un point de départ." : "L'administrateur peut en activer une."}</p></section>`;
+    }
+    const pct = (x) => (x === null || x === undefined ? "—" : x + " %");
+    return `<section class="panel">
+      <h3>Depuis la base de référence</h3>
+      <p class="muted small">Point de départ activé le ${U.esc(U.fmtDateTime(R.le))} par ${U.esc(R.par || "")}${R.fichier ? " · " + U.esc(R.fichier) : ""}.</p>
+      <div class="tiles">
+        <div class="tile good"><span>Récupéré depuis</span><b>${U.money(R.total.recupere)}</b><small>${pct(R.total.taux)} de ${U.money(R.total.montantRef)}</small></div>
+        <div class="tile"><span>Clients soldés</span><b>${R.total.soldes}</b><small>sur ${R.total.n} clients de la référence</small></div>
+        <div class="tile"><span>Encore dû</span><b>${U.money(R.total.resteAujourdhui)}</b><small>sur les factures de la référence</small></div>
+        <div class="tile"><span>Nouveaux clients</span><b>${R.nouveaux.n}</b><small>${U.money(R.nouveaux.montant)} apparus depuis</small></div>
+      </div>
+      <table class="tbl"><tr><th></th><th>Clients</th><th>Récupéré</th><th>%</th></tr>
+        ${R.groupes.map((g) => `<tr><td>${U.esc(g.libelle)}<br><small>${g.soldes} soldé(s)</small></td><td>${g.n}</td><td><b>${U.money(g.recupere)}</b></td><td>${pct(g.taux)}</td></tr>`).join("")}</table>
+      <p class="muted small">Seules les factures présentes dans la référence comptent : une nouvelle facture ne change pas le calcul.</p>
+    </section>`;
+  }
+  act_rapportPeriode(d) { if (Rapport.PERIODES[d.v]) { this.rapportPeriode = d.v; this.renderView(); } }
+  async act_rapportPartager() {
+    const { r, titre } = this._calcRapport();
+    const txt = Rapport.texte(r, titre, this.store.config.agence || "");
+    try {
+      if (navigator.share) await navigator.share({ title: "Rapport Engagé", text: txt });
+      else { await navigator.clipboard.writeText(txt); this.toast("Rapport copié : collez-le dans WhatsApp ou un e-mail."); }
+    } catch (e) { if (e.name !== "AbortError") this.toast("Partage impossible. " + U.messageErreur(e), "err"); }
+  }
+  async act_rapportExport() {
+    const { r, titre } = this._calcRapport();
+    try { await ExportService.exporterRapport(r, titre); this.toast("Rapport Excel téléchargé."); }
+    catch (e) { console.error(e); this.toast("Export impossible. " + U.messageErreur(e), "err"); }
+  }
   act_barInfo(d) { this.toast(d.t); }
   async act_partagerBilan() {
-    const s = Stats.calc(this.store.engagements, this.today), r = Resultats.calc(this.store.engagements, this.today);
-    const txt = [`Engagé · ${this.store.config.agence || ""} · bilan au ${U.fmtDateLong(this.today)}`,
+    const engs = this._engs();
+    const s = Stats.calc(engs, this.today), r = Resultats.calc(engs, this.today);
+    const txt = [`Engagé · ${this.store.config.agence || ""} · bilan au ${U.fmtDateLong(this.today)}${this.volet !== "tout" ? " · volet " + Volet.LIBELLES[this.volet] : ""}`,
       `• Récupéré grâce aux engagements : ${U.money(s.total)} (dont ${U.money(r.mois)} ce mois-ci)`,
       `• Promesses tenues : ${r.tauxTenus === null ? "pas encore mesurable" : r.tauxTenus + " %"} (${r.soldes} soldées, ${r.nonTenus} non tenues)`,
       `• Tranches échues payées : ${s.taux === null ? "—" : s.taux + " %"}`,
@@ -960,13 +1275,14 @@ class EngageApp {
     try {
       if (navigator.share) await navigator.share({ title: "Bilan Engagé", text: txt });
       else { await navigator.clipboard.writeText(txt); this.toast("Bilan copié : collez-le dans WhatsApp ou un e-mail."); }
-    } catch (e) { if (e.name !== "AbortError") this.toast("Partage impossible : " + e.message, "err"); }
+    } catch (e) { if (e.name !== "AbortError") this.toast("Partage impossible. " + U.messageErreur(e), "err"); }
   }
   act_filtre(d) { this.bilanFiltre = d.f; this.renderView(); }
   async act_export() {
-    if (!this.store.engagements.length) return this.toast("Aucun engagement à exporter.");
-    try { await ExportService.exporter(this.store.engagements.filter((e) => e.statut !== STATUT.ANNULE)); this.toast("Fichier Excel téléchargé."); }
-    catch (e) { this.toast("Export impossible : " + e.message, "err"); }
+    const l = this._engs().filter((e) => e.statut !== STATUT.ANNULE);
+    if (!l.length) return this.toast("Aucun engagement à exporter.");
+    try { await ExportService.exporter(l); this.toast("Fichier Excel téléchargé."); }
+    catch (e) { console.error(e); this.toast("Export impossible. " + U.messageErreur(e), "err"); }
   }
 
   /* ================= compte ================= */
@@ -990,7 +1306,7 @@ class EngageApp {
   async act_changePin() {
     const o = document.getElementById("cp-old").value, n = document.getElementById("cp-new").value, err = document.getElementById("cp-err");
     if (!/^\d{4,6}$/.test(n)) return (err.textContent = "Le nouveau PIN doit faire 4 à 6 chiffres.");
-    try { await this.store.changeMyPin(o, n); this.closeSheet(); this.toast("PIN modifié."); } catch (e) { err.textContent = e.message; }
+    try { await this.store.changeMyPin(o, n); this.closeSheet(); this.toast("PIN modifié."); } catch (e) { err.textContent = U.messageErreur(e); }
   }
   async act_logout() { await this.store.logout(); this.closeSheet(); this.tab = "relances"; this.renderLogin(); }
 
@@ -1007,8 +1323,9 @@ class EngageApp {
         <label class="file"><input type="file" id="imp-file" accept=".xlsx,.xls,.xlsm,.csv"><span>Choisir le fichier Excel…</span></label>
         <div id="imp-zone"></div>
       </section>
+      ${this._adminReference()}
       <section class="panel">
-        <h3>2. Agents</h3>
+        <h3>3. Agents</h3>
         <div id="ag-list"><p class="muted small">Chargement…</p></div>
         <h4>Ajouter un agent</h4>
         <div class="three"><label>Code<input id="ag-code" inputmode="numeric" maxlength="4" placeholder="01"></label>
@@ -1019,24 +1336,68 @@ class EngageApp {
         <p class="muted small">L'agent se connecte avec son code et ce PIN, puis peut changer son PIN dans son compte.</p>
       </section>
       <section class="panel">
-        <h3>3. Messages WhatsApp</h3>
-        <p class="muted small">Mots remplacés automatiquement : {nom} {montant} {date} {contrat} {agence} {echeancier} {reste}</p>
+        <h3>4. Messages WhatsApp</h3>
+        <p class="muted small">Mots remplacés automatiquement : {nom} (devient « Mme (M.) » suivi du nom du client), {nomseul} (le nom sans « Mme (M.) »), {montant} (ce qui reste à verser, toujours actualisé), {date} {contrat} {agence} {echeancier} {reste} {dejaverse}</p>
         <label>Nom de l'agence dans les messages<input id="cfg-agence" value="${U.esc(cfg.agence)}"></label>
-        ${Object.entries(Messages.TYPES).map(([k, l]) => `<label>${l}<textarea id="cfg-${k}" rows="4">${U.esc(cfg.templates[k])}</textarea></label>`).join("")}
+        ${Object.entries(Messages.TYPES).map(([k, l]) => `<label>${l}<textarea id="cfg-${k}" rows="4">${U.esc(cfg.templates[k] || DEFAULT_TEMPLATES[k] || "")}</textarea></label>`).join("")}
         <button class="btn block" data-act="saveCfg">Enregistrer les messages</button>
       </section>
       <section class="panel">
-        <h3>4. Notifications du matin</h3>
+        <h3>5. Notifications du matin</h3>
         <p class="muted small">Chaque matin vers 7h30, chaque agent qui les a activées reçoit le nombre de relances du jour et des échéances du lendemain. Vous recevez aussi la liste des promesses non tenues la veille. L'envoi est fait par une tâche GitHub gratuite (voir le guide « Notifications » du dépôt).</p>
         <label>Clé Web Push (Firebase > Paramètres du projet > Cloud Messaging > Certificats Web Push)<input id="cfg-vapid" value="${U.esc(cfg.vapidKey || "")}" placeholder="BK…" autocomplete="off"></label>
         <button class="btn block" data-act="saveVapid">Enregistrer la clé</button>
         <div id="notif-list"><p class="muted small">Chargement…</p></div>
       </section>
       <section class="panel">
-        <h3>5. Historique des imports</h3><div id="imp-hist"><p class="muted small">Chargement…</p></div>
+        <h3>6. Historique des imports</h3><div id="imp-hist"><p class="muted small">Chargement…</p></div>
       </section>
       ${this.store.mode === "demo" ? `<section class="panel"><h3>Mode démo</h3><p class="muted small">Les données restent dans ce navigateur. Pour partager avec les agents, il faudra activer Firebase (voir le guide).</p><button class="btn danger block" data-act="resetDemo">Tout effacer (démo)</button></section>` : ""}
       <div class="spacer"></div>`;
+  }
+  /** Admin : base de référence, toujours activée ou désactivée à la main. */
+  _adminReference() {
+    const m = this.store.referenceMeta, ref = this.store.reference, f = this.store.clientsMeta;
+    const hist = (m && m.historique) || [];
+    return `<section class="panel">
+      <h3>2. Base de référence</h3>
+      <p class="muted small">Le point de départ de toutes les comparaisons du rapport détaillé. Rien ne se fait tout seul : c'est vous qui l'activez, et vous seul pouvez la désactiver pour en activer une nouvelle.</p>
+      ${ref ? `<p class="banner ok">Active depuis le ${U.esc(U.fmtDateTime(ref.le))} (par ${U.esc(ref.par || "")}) · ${ref.count} clients · ${U.money(ref.montant)}${ref.montantFraude ? ` (conso ${U.money(ref.montantConso)}, fraude ${U.money(ref.montantFraude)})` : ""}${ref.fichier ? "<br><small>" + U.esc(ref.fichier) + "</small>" : ""}</p>
+        <div class="row-btns"><button class="btn danger" data-act="refDesactiver">Désactiver</button>${f ? `<button class="btn" data-act="refActiver">Remplacer par le fichier actuel</button>` : ""}</div>`
+      : `<p class="banner warn">Aucune base de référence active.</p>
+        ${f ? `<button class="btn primary block" data-act="refActiver">Activer le fichier actuel comme point de départ</button>
+          <p class="muted small">Fichier actuel : ${U.esc(f.fileName || "")} · ${f.count} clients · importé ${U.esc(U.fmtDateTime(f.importedAt))}</p>` : `<p class="muted small">Importez d'abord le fichier des impayés.</p>`}`}
+      ${hist.length ? `<details><summary>Anciennes bases (${hist.length})</summary><ul class="rel">${hist.map((h) => `<li>${U.esc(U.fmtDateTime(h.le))} → ${U.esc(U.fmtDateTime(h.finLe))} · ${h.count || 0} clients · ${U.money(h.montant || 0)}</li>`).join("")}</ul></details>` : ""}
+    </section>`;
+  }
+  act_refActiver() {
+    const f = this.store.clientsMeta;
+    if (!f || !this.store.clients.length) return this.toast("Importez d'abord le fichier des impayés.", "err");
+    const res = Reference.resume(Reference.construire(this.store.clients));
+    this.sheet(`<h3>Activer ce point de départ ?</h3>
+      <p>Le fichier importé le <b>${U.esc(U.fmtDateTime(f.importedAt))}</b> devient la base de référence : ${res.count} clients, ${U.money(res.montant)} d'impayés${res.montantFraude ? ` (conso ${U.money(res.montantConso)}, fraude ${U.money(res.montantFraude)})` : ""}.</p>
+      <p class="muted small">Tous les imports suivants seront comparés à cette base.${this.store.reference ? " L'ancienne base passera dans l'historique." : ""}</p>
+      <div class="row-btns"><button class="btn ghost" data-act="closeSheet">Annuler</button><button class="btn primary" data-act="refActiverOk">Oui, activer</button></div>`);
+  }
+  async act_refActiverOk(d, btn) {
+    const f = this.store.clientsMeta;
+    if (!f) return this.closeSheet();
+    if (btn) { btn.disabled = true; btn.textContent = "Activation…"; }
+    const rows = Reference.construire(this.store.clients);
+    try {
+      await this.store.activerReference({ ...Reference.resume(rows), fichier: f.fileName || "", agence: f.agence || "", fichierLe: f.importedAt }, rows);
+    } catch (e) { console.error(e); if (btn) { btn.disabled = false; btn.textContent = "Oui, activer"; } return this.toast("Activation impossible. " + U.messageErreur(e), "err"); }
+    this.closeSheet(); this.toast("Base de référence activée."); this.renderView();
+  }
+  act_refDesactiver() {
+    this.sheet(`<h3>Désactiver la base de référence ?</h3>
+      <p>Le rapport détaillé n'aura plus de point de départ jusqu'à ce que vous en activiez une nouvelle. Rien n'est effacé : elle reste dans l'historique.</p>
+      <div class="row-btns"><button class="btn ghost" data-act="closeSheet">Annuler</button><button class="btn danger" data-act="refDesactiverOk">Désactiver</button></div>`);
+  }
+  async act_refDesactiverOk() {
+    try { await this.store.desactiverReference(); }
+    catch (e) { console.error(e); return this.toast("Désactivation impossible. " + U.messageErreur(e), "err"); }
+    this.closeSheet(); this.toast("Base de référence désactivée."); this.renderView();
   }
   async _loadAdminAsync() {
     if (!this.store.isAdmin) return;
@@ -1056,8 +1417,8 @@ class EngageApp {
       } else remplir("notif-list", `<p class="muted small">Non disponible en mode démo.</p>`);
       const imps = await this.store.listImports();
       remplir("imp-hist", imps.length ? `<table class="tbl"><tr><th>Quand</th><th>Clients</th><th>Sortis (payé)</th><th>Engag. mis à jour</th></tr>${imps.map((i) => `
-        <tr><td>${U.fmtDateTime(i.le)}<br><small>${U.esc(i.par)}</small></td><td>${i.total}</td><td>${i.sortis} · ${U.money(i.montantSortis)}</td><td>${i.engMaj}</td></tr>`).join("")}</table>` : `<p class="muted small">Aucun import.</p>`);
-    } catch (e) { this.toast("Chargement admin : " + e.message, "err"); }
+        <tr><td>${U.fmtDateTime(i.le)}<br><small>${U.esc(i.par || "")}</small></td><td>${i.total ?? ""}</td><td>${i.sortis ?? 0} · ${U.money(i.montantSortis)}${typeof i.recupereRef === "number" ? `<br><small>${U.money(i.recupereRef)} récupéré depuis la référence</small>` : ""}</td><td>${i.engMaj ?? 0}</td></tr>`).join("")}</table>` : `<p class="muted small">Aucun import.</p>`);
+    } catch (e) { console.error(e); this.toast("Une partie de l'écran Admin n'a pas pu se charger. " + U.messageErreur(e, ""), "err"); }
   }
   async _lireFichier(file) {
     const z = document.getElementById("imp-zone");
@@ -1072,7 +1433,7 @@ class EngageApp {
       }
       this._imp = { file, bonnes, sel: 0 };
       this._renderImport();
-    } catch (e) { z.innerHTML = `<p class="err">Lecture impossible : ${U.esc(e.message)}</p>`; }
+    } catch (e) { console.error(e); z.innerHTML = `<p class="err">Lecture du fichier impossible. ${U.esc(U.messageErreur(e, "Vérifiez que c'est bien le fichier Excel des impayés."))}</p>`; }
   }
   /** Clients retenus pour l'import (feuille choisie, et agence pour un fichier par facture). */
   _impClients() {
@@ -1107,6 +1468,7 @@ class EngageApp {
         <div class="good"><b>${diff.baisses}</b><span>dettes en baisse · ${U.money(diff.montantBaisses)}</span></div>
         <div><b>${diff.nouveaux}</b><span>nouveaux clients</span></div>` : ""}
         <div class="good"><b>${engMaj.length}</b><span>engagement(s) mis à jour, dont ${solde} soldé(s)</span></div>
+        ${this.store.reference ? (() => { const R = Reference.comparer(this.store.reference, clients, this.store.engagements); return R ? `<div class="good"><b>${U.money(R.total.recupere)}</b><span>récupéré depuis la base de référence (${R.total.taux ?? 0} %)</span></div>` : ""; })() : ""}
       </div>
       ${this.store.clientsMeta && this.store.clientsMeta.agence && f.type === "factures" && this.store.clientsMeta.agence !== this._imp.agence ? `<p class="banner warn">Attention : la base actuelle est celle de ${U.esc(this.store.clientsMeta.agence)}. Importer une autre agence remplacera sa liste de clients.</p>` : ""}
       ${f.manquantesOpt?.length ? `<p class="small warn-t">Colonnes absentes (facultatives) : ${U.esc(f.manquantesOpt.join(", "))}</p>` : ""}
@@ -1126,12 +1488,14 @@ class EngageApp {
                      fileName: file.name + " / " + f.name, type: f.type || "clients", agence: f.type === "factures" ? this._imp.agence : (clients[0]?.g || "") };
       await this.store.saveSnapshot(clients, meta);
       if (engMaj.length) await this.store.saveEngagements(engMaj);
-      await this.store.addImport({ id: U.uid(), le: meta.importedAt, par: meta.importedBy, fichier: meta.fileName, agence: meta.agence, total: diff.total, sortis: diff.sortis, montantSortis: diff.montantSortis, baisses: diff.baisses, engMaj: engMaj.length });
+      const R = this.store.reference ? Reference.comparer(this.store.reference, clients, this.store.engagements) : null;
+      await this.store.addImport({ id: U.uid(), le: meta.importedAt, par: meta.importedBy, fichier: meta.fileName, agence: meta.agence, total: diff.total, sortis: diff.sortis, montantSortis: diff.montantSortis, baisses: diff.baisses, engMaj: engMaj.length,
+        ...(R ? { recupereRef: R.total.recupere, tauxRef: R.total.taux } : {}) });
       if (f.type === "factures") localStorage.setItem("engage_agenceImport", this._imp.agence);
       this._imp = null;
       this.toast(`Base mise à jour : ${diff.total} clients, ${engMaj.length} engagement(s) mis à jour.`);
       this.renderView();
-    } catch (e) { btn.disabled = false; btn.textContent = "Mettre à jour la base"; this.toast("Échec : " + e.message, "err"); }
+    } catch (e) { console.error(e); btn.disabled = false; btn.textContent = "Mettre à jour la base"; this.toast("La mise à jour n'a pas abouti. " + U.messageErreur(e), "err"); }
   }
   async act_addAgent() {
     const code = document.getElementById("ag-code").value.trim().padStart(2, "0");
@@ -1142,7 +1506,7 @@ class EngageApp {
     if (!nom) return (err.textContent = "Indiquez le nom de l'agent.");
     if (!/^\d{4,6}$/.test(pin)) return (err.textContent = "PIN de 4 à 6 chiffres.");
     try { await this.store.createAgent(code, nom, pin); this.toast(`Accès créé pour ${nom} (code ${code}).`); this.renderView(); }
-    catch (e) { err.textContent = e.message; }
+    catch (e) { err.textContent = U.messageErreur(e); }
   }
   async act_toggleAgent(d) { await this.store.setAgentActive(d.uid, d.on === "1"); this.renderView(); }
   async act_saveVapid() {

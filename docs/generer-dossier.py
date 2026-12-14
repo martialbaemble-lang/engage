@@ -12,8 +12,8 @@ from reportlab.platypus import (BaseDocTemplate, PageTemplate, Frame, Paragraph,
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
-VERSION = "1.5.2"
-DATE = "12 décembre 2026"
+VERSION = "1.6.0"
+DATE = "14 décembre 2026"
 ICI = os.path.dirname(os.path.abspath(__file__))
 SORTIE = os.path.join(ICI, "Dossier technique Engage.pdf")
 
@@ -50,7 +50,7 @@ def TAB(rows, widths, neuf_col=None):
          ("LINEBELOW", (0, 1), (-1, -1), 0.4, TRAIT), ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]
     if neuf_col is not None:
         for i, r in enumerate(rows[1:], start=1):
-            if "1.5" in str(r[neuf_col]): s.append(("BACKGROUND", (0, i), (-1, i), NEUF))
+            if "1.6" in str(r[neuf_col]): s.append(("BACKGROUND", (0, i), (-1, i), NEUF))
     t.setStyle(TableStyle(s)); return t
 
 def pied(c, doc):
@@ -69,6 +69,7 @@ def couverture(c, doc):
     for i, t in enumerate(["Cahier des charges · architecture · langages",
                            "Paradigme orienté objet · modèle de données",
                            "Saisie rapide · relance en série · notifications · import automatique",
+                           "Version 1.6 : volets, modification, montants actualisés, rapport, base de référence",
                            "Sécurité · tests · mise en service · évolutions"]):
         c.drawString(20 * mm, (163 - 7 * i) * mm, t)
     c.setFillColor(ENCRE); c.setFont("Sans-B", 11); c.drawString(20 * mm, 40 * mm, f"Version {VERSION}, {DATE}")
@@ -100,7 +101,7 @@ E += [H1("2. Cahier des charges"), H2("2.1 Acteurs"),
            ["Client", "Reçoit la confirmation de son engagement, un rappel avant l'échéance, un message le jour J, puis un avertissement de coupure en cas de retard."]],
           [48, 122]),
       H2("2.2 Exigences fonctionnelles"),
-      P("Les lignes surlignées sont nouvelles en version 1.5.", "note"),
+      P("Les lignes surlignées sont nouvelles en version 1.6.", "note"),
       TAB([["N°", "Exigence", "Version"],
            ["F1", "Retrouver un client par nom, contrat ou compteur (sans accents ni majuscules).", "1.0"],
            ["F2", "Saisir le montant versé au guichet ; reste à payer calculé.", "1.0"],
@@ -111,7 +112,7 @@ E += [H1("2. Cahier des charges"), H2("2.1 Acteurs"),
            ["F7", "Actions : payé, report, relance terrain, non tenu (coupure), remise en cours.", "1.0"],
            ["F8", "Import de l'export par facture UNPAID_FOR_DIVISION, choix de l'agence, aperçu.", "1.2"],
            ["F9", "Paiements détectés facture par facture : client sorti = soldé ; factures payées = tranches payées.", "1.2"],
-           ["F10", "Fiche client, bilan, tableau par agent, export Excel, pénalité de fraude.", "1.0 / 1.3"],
+           ["F10", "Fiche client, bilan, tableau par agent, export Excel, pénalité (due aux factures de consommation impayées).", "1.0 / 1.3"],
            ["F11", "Ouverture rapide et hors connexion (liste des clients gardée sur l'appareil).", "1.4"],
            ["F12", "Saisie au guichet par numéro de contrat : clavier chiffré, fiche ouverte dès que le contrat est complet, nom, dette et téléphone pré-remplis.", "1.5"],
            ["F13", "Date en un appui : +3 jours, +7 jours, fin du mois, autre date. Options (pénalité, échéancier, note) repliées.", "1.5"],
@@ -121,7 +122,15 @@ E += [H1("2. Cahier des charges"), H2("2.1 Acteurs"),
            ["F17", "Résumé du matin à 7 h 30 sur le téléphone (relances du jour, échéances de demain) ; promesses non tenues la veille pour l'administrateur.", "1.5"],
            ["F18", "Import automatique depuis le PC du bureau dès que l'export arrive.", "1.5"],
            ["F19", "Tableau des résultats : récupéré ce mois, promesses tenues, récupéré par semaine (8 semaines), partage du bilan.", "1.5"],
-           ["F20", "Extension « choisir une agence et voir tous ses clients ».", "plus tard"]],
+           ["F20", "Modifier un engagement déjà enregistré, même soldé : numéro (puis WhatsApp tout de suite), montants, dates, tranches, pénalité, note. Historique des corrections.", "1.6"],
+           ["F21", "Volet Tout / Conso / Fraude : on ne voit et on ne travaille que sur les factures du volet choisi (colonne TYPE_FACT).", "1.6"],
+           ["F22", "Montant actualisé : après un paiement partiel vu dans le fichier, la carte et le message donnent ce qui reste à verser, jamais le montant promis au départ.", "1.6"],
+           ["F23", "Paiements au-delà de la promesse : engagement tenu, il sort des relances ; message dédié pour les factures antérieures encore dues.", "1.6"],
+           ["F24", "Messages : « Bonjour Mme (M.) » suivi du nom du client.", "1.6"],
+           ["F25", "Rapport détaillé : encaissements, montants épongés, qui a relancé et ce que ça a rapporté, clients relancés ou seulement enregistrés ; jour, semaine, mois, depuis la référence ; partage et Excel.", "1.6"],
+           ["F26", "Base de référence : un fichier activé à la main comme point de départ (jamais automatique), désactivable ; les fichiers suivants lui sont comparés.", "1.6"],
+           ["F27", "Aucune erreur technique à l'écran : chaque panne donne une phrase simple en français.", "1.6"],
+           ["F28", "Extension « choisir une agence et voir tous ses clients ».", "plus tard"]],
           [12, 133, 25], neuf_col=2),
       H2("2.3 Exigences non fonctionnelles"),
       *L(["<b>Ergonomie</b> : gros boutons, une action principale par écran, clavier chiffré pour le contrat et les montants, bouton Enregistrer toujours visible.",
@@ -215,7 +224,13 @@ E += [H1("5. Modèle de données"), H2("5.1 Client (issu de l'export par facture
   tranches: [ { date, montant, statut: "attente"|"paye", payeLe, source } ],
   statut: "en_cours" | "solde" | "non_tenu" | "annule",
   relances: [ { le, par, type: "whatsapp"|"sms"|"appel", msg, serie: true } ],
-  penalite, creePar: { uid, nom }, creeLe, majLe, note }
+  penalite, creePar: { uid, nom }, creeLe, majLe, note,
+  // 1.6
+  volet: "conso" | "fraude" | "mixte",          // factures: [{ n, a, t: "conso"|"fraude" }]
+  tranches[i].verse,                            // déjà payé sur une tranche pas encore couverte
+  acomptes: [ { le, montant } ],                // paiements partiels vus dans le fichier
+  plus: [ { le, montant } ],                    // payé au-delà de la promesse
+  modifs: [ { le, par, quoi } ] }               // corrections faites à la main
 """),
       H2("5.3 Collections Firestore"),
       TAB([["Collection", "Contenu", "Qui écrit"],
@@ -225,7 +240,8 @@ E += [H1("5. Modèle de données"), H2("5.1 Client (issu de l'export par facture
            ["acompleter/{id}  (1.5)", "Numéros notés pendant la file d'attente", "Agents actifs (le leur)"],
            ["tokens/{uid}  (1.5)", "Jeton de notification de chaque téléphone", "Chaque agent, pour lui seul"],
            ["config/app", "Agence, messages, clé publique Web Push", "Administrateur"],
-           ["imports/{id}", "Historique des imports", "Administrateur, import automatique"]],
+           ["imports/{id}", "Historique des imports", "Administrateur, import automatique"],
+           ["reference/meta + part_N  (1.6)", "Base de référence activée à la main, et l'historique des bases", "Administrateur seulement"]],
           [44, 70, 56])]
 
 E += [H1("6. Les améliorations de la version 1.5"),
@@ -256,7 +272,27 @@ promesses tenues = tranches payées / tranches arrivées à échéance
 tenues à temps   = tranches payées au plus tard à leur date / tranches échues
 """)]
 
-E += [H1("7. Sécurité"),
+E += [H1("7. Les nouveautés de la version 1.6"),
+      H2("7.1 Modifier un engagement déjà enregistré"),
+      P("Un engagement noté sans numéro, ou clôturé trop vite, peut être corrigé : bouton « + Ajouter le numéro » sur la carte, « ✏️ Modifier cet engagement » dans la fiche et dans le menu ⋯, « ✏️ Corriger cet engagement » juste après l'enregistrement. Après l'ajout d'un numéro, WhatsApp est proposé tout de suite avec le bon message. On peut changer les montants et les dates, ajouter ou retirer une tranche, cocher ou décocher une tranche payée (un engagement soldé revient alors en cours), la pénalité et la note. Chaque correction est gardée (qui, quand, quoi)."),
+      H2("7.2 Volet Tout / Conso / Fraude"),
+      P("La colonne TYPE_FACT de l'export classe chaque facture : FRAUD en fraude, tout le reste (CONSO, vide ou inconnu) en consommation. Le choix du volet, gardé sur le téléphone, filtre tout : dette du client, saisie, relances, relance en série, clients, bilan, rapport et export. Un engagement pris en volet Fraude ne porte que sur les factures de fraude, et sa mise à jour ne regarde que ces factures. Les anciens engagements prennent le volet de leurs factures, sinon la consommation."),
+      H2("7.3 Montants actualisés et engagements dépassés"),
+      CODE("""
+payé d'après le fichier = dette au départ − versé au guichet − dette du jour − pénalité payée
+réparti sur les tranches dans l'ordre :
+  tranche couverte          → payée
+  tranche couverte en partie → verse = partie payée ; reste à verser = montant − verse
+  surplus après la dernière  → noté dans « plus » ; engagement tenu (soldé)
+"""),
+      P("La carte, la relance en série et tous les messages donnent le reste à verser. Quand le client a payé plus que ce qu'il avait promis, l'engagement sort des relances ; si des factures plus anciennes restent dues, la fiche du client propose le message « Engagement tenu, reste à payer », qui remercie le client et lui demande clairement de solder le reste pour éviter la coupure. La pénalité n'est plus comptée comme paiement d'une tranche."),
+      H2("7.4 Rapport détaillé et base de référence"),
+      P("Le Bilan a deux vues : Résumé et Rapport détaillé. Le rapport, pour la période choisie (aujourd'hui, 7 jours, ce mois, depuis la référence, depuis le début), donne les encaissements (guichet, tranches, pénalités, au-delà de la promesse), les montants épongés (engagements soldés), les relances par agent avec ce qu'elles ont rapporté (paiement attribué au dernier agent qui a relancé avant), et la comparaison des clients relancés avec ceux seulement enregistrés. Il se partage en texte ou s'exporte en Excel (une feuille par partie)."),
+      P("La base de référence est activée à la main par l'administrateur dans Admin > 2, sur le fichier du moment. Elle n'est jamais choisie automatiquement. Chaque import suivant affiche ce qui a été récupéré depuis ce point de départ. Désactiver puis activer une nouvelle base garde l'ancienne dans l'historique."),
+      H2("7.5 Jamais de code devant l'utilisateur"),
+      P("Toutes les erreurs passent par U.messageErreur, qui traduit les codes de la base (accès refusé, réseau coupé, quota…) en phrases simples et remplace tout texte technique par « Une erreur s'est produite. Réessayez dans un instant. ». Les erreurs imprévues de toute la page sont rattrapées de la même façon.")]
+
+E += [H1("8. Sécurité"),
       *L(["Connexion par code agent + PIN, vérifiée par Firebase Authentication (limite automatique des tentatives).",
           "Les règles Firestore refusent tout accès à quelqu'un qui n'est pas un agent actif. <b>Vérifié</b> : une lecture anonyme des engagements est refusée (erreur 403).",
           "Version 1.5 : la liste « À compléter » n'accepte que les agents actifs, et chacun signe ses entrées ; un téléphone n'écrit que son propre jeton de notification.",
@@ -264,9 +300,10 @@ E += [H1("7. Sécurité"),
           "Le PIN administrateur n'est jamais enregistré sur le PC du bureau.",
           "Aucune donnée client sur GitHub : .gitignore exclut .xlsx, .xls et .csv ; les essais utilisent des données fictives.",
           "Le texte venant du fichier Excel est échappé avant affichage (pas d'injection de code).",
-          "Aucun envoi WhatsApp automatique : chaque message part du téléphone de l'agent, après son appui."])]
+          "Aucun envoi WhatsApp automatique : chaque message part du téléphone de l'agent, après son appui.",
+          "Version 1.6 : la base de référence se lit par tout agent actif, mais seul l'administrateur peut l'activer ou la désactiver (règle Firestore)."])]
 
-E += [H1("8. Tests réalisés"),
+E += [H1("9. Tests réalisés"),
       P("Les essais sont dans le dossier <i>tests</i> et utilisent uniquement des données fictives."),
       TAB([["Scénario", "Résultat"],
            ["Saisie par contrat : contrat ambigu → liste ; contrat complet → fiche pré-remplie (nom, dette, téléphone)", "OK"],
@@ -284,15 +321,18 @@ E += [H1("8. Tests réalisés"),
       H2("Agent de test"),
       P("Le fichier <i>tests/parcours.test.js</i> joue l'administrateur puis un agent sur un écran de téléphone simulé, en mode démo avec 60 clients fictifs : saisies au guichet, À compléter, Payé, relance en série, Bilan, Admin, import de deux exports, changements rapides d'onglet pendant les chargements. Il clique sur chaque bouton de chaque écran et de chaque fenêtre, jusqu'à trois niveaux. Il échoue sur toute erreur JavaScript, tout message d'erreur technique et tout texte cassé à l'écran. GitHub le relance à chaque envoi (Actions > Essais)."),
       TAB([["Contrôle", "Résultat"],
-           ["759 clics sur 4 écrans (Relances, Clients, Bilan, Admin) et leurs fenêtres", "0 erreur"],
+           ["1 308 clics sur 4 écrans (Relances, Clients, Bilan, Admin) et leurs fenêtres, dans les volets Tout, Fraude et Conso", "0 erreur"],
            ["Ancienne version 1.5.0 : l'erreur « Chargement admin » (quitter Admin pendant le chargement) est bien détectée", "Détectée"],
            ["Version 1.5.1 : chargement de l'Admin protégé si l'écran a changé entre-temps", "Corrigé"],
            ["Version 1.5.2 : une erreur dans un bouton affiche un message au lieu de passer inaperçue", "Ajouté"],
+           ["Version 1.6 : base de référence activée à la main puis remplacée ; « Mme (M.) » dans tous les messages ; volets Conso et Fraude ; ajout d'un numéro puis WhatsApp ; modification d'un engagement soldé ; montant actualisé ; engagement dépassé hors relances ; rapport sur toutes les périodes", "OK"],
+           ["Version 1.6 : pannes simulées (accès refusé, réseau coupé, erreur de programme) : toujours une phrase simple, jamais de code", "OK"],
+           ["Version 1.6 : tests/regles.test.js, 15 contrôles des règles de calcul", "OK"],
            ["Mise en ligne : les fichiers .bat et les outils sont exclus de l'hébergement (refus de la formule gratuite)", "Corrigé"]],
           [145, 25]),
       P("Non testable avant la mise en ligne : la réception réelle d'une notification sur un téléphone (il faut la clé Web Push et le secret GitHub) et l'import sur le PC du bureau (accès réseau du bureau). Ces deux points se vérifient en quelques minutes une fois la configuration faite.", "note")]
 
-E += [H1("9. Mise en service de la version 1.5"),
+E += [H1("10. Mise en service"),
       TAB([["Étape", "Qui", "Comment"],
            ["1. Publier l'appli et les règles", "Martial", "git pull, puis npx firebase-tools deploy --only hosting,firestore:rules depuis l'ordinateur."],
            ["2. Clé Web Push", "Martial", "Console Firebase > Paramètres > Cloud Messaging > Certificats Web Push > Générer. Coller dans Admin > Notifications."],
@@ -302,7 +342,7 @@ E += [H1("9. Mise en service de la version 1.5"),
            ["6. Import automatique", "Martial", "Sur le PC du bureau : installer Node.js, décompresser le dossier, lancer installer.bat."]],
           [42, 24, 104])]
 
-E += [H1("10. Évolutions possibles"),
+E += [H1("11. Évolutions possibles"),
       *L(["Extension « agence » : choisir une agence et consulter tous ses clients à partir de l'export complet de la clientèle.",
           "Lien avec le suivi des versements sans reçu : exclure ces clients des relances.",
           "Résultats par agent et par zone dans le tableau de la hiérarchie.",

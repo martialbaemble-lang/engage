@@ -23,6 +23,11 @@ service cloud.firestore {
       allow read: if isAgent();
       allow write: if isAdmin();
     }
+    // Base de référence : activée ou désactivée à la main par l'administrateur, lue par les agents
+    match /reference/{doc} {
+      allow read: if isAgent();
+      allow write: if isAdmin();
+    }
     match /imports/{doc} {
       allow read: if isAgent();
       allow write: if isAdmin();

@@ -134,11 +134,40 @@ const U = (() => {
     return new Promise((ok, ko) => {
       if (document.querySelector(`script[src="${src}"]`)) return ok();
       const s = document.createElement("script");
-      s.src = src; s.onload = ok; s.onerror = () => ko(new Error("Chargement impossible : " + src));
+      s.src = src; s.onload = ok; s.onerror = () => { const e = new Error("Pas de connexion internet : une partie de l'appli n'a pas pu être chargée."); e.code = "unavailable"; ko(e); };
       document.head.appendChild(s);
     });
   }
 
-  return { todayISO, parseISO, addDays, diffDays, endOfMonth, fmtDate, fmtDateLong, fmtDateTime, relDay,
+  /**
+   * Message d'erreur lisible pour un agent : jamais de code, de nom technique ni d'adresse.
+   * Les messages déjà écrits pour l'utilisateur (phrase simple en français) sont gardés.
+   */
+  function messageErreur(e, defaut = "Une erreur s'est produite. Réessayez dans un instant.") {
+    const code = String((e && e.code) || "");
+    const msg = String((e && e.message) || (typeof e === "string" ? e : "") || "");
+    const CODES = {
+      "permission-denied": "Action refusée : votre compte n'a pas le droit de faire cela. Demandez à l'administrateur.",
+      "unauthenticated": "Votre connexion a expiré. Reconnectez-vous.",
+      "unavailable": "Pas de connexion internet. Réessayez quand le réseau revient.",
+      "deadline-exceeded": "Le réseau est trop lent. Réessayez dans un instant.",
+      "resource-exhausted": "La base est très sollicitée en ce moment. Réessayez dans quelques minutes.",
+      "not-found": "Cette information n'existe plus. Rechargez la page.",
+      "already-exists": "Cette information existe déjà.",
+      "failed-precondition": "Action impossible pour le moment. Rechargez la page puis réessayez.",
+      "aborted": "Action interrompue. Réessayez.",
+      "cancelled": "Action annulée.",
+      "invalid-argument": "Une information saisie n'est pas valable. Vérifiez la saisie."
+    };
+    const c = code.replace(/^(firestore|auth|messaging|storage)\//, "");
+    if (CODES[c]) return CODES[c];
+    if (/network|failed to fetch|offline|internet/i.test(msg + code)) return "Pas de connexion internet. Réessayez quand le réseau revient.";
+    if (/quota|exceeded the quota/i.test(msg)) return "La mémoire du téléphone est pleine. Libérez de la place puis réessayez.";
+    const technique = /firebase|firestore|error:|exception|undefined|null|\[object|typeerror|referenceerror|syntaxerror|rangeerror|https?:\/\/|\.js\b|\bat [\w.<>]+ \(|stack|is not a function|cannot read|unexpected token|json|\{|\}|=>|\bnan\b|missing or insufficient permissions|chargement impossible : /i;
+    if (!msg || technique.test(msg) || msg.length > 220) return defaut;
+    return msg;
+  }
+
+  return { messageErreur, todayISO, parseISO, addDays, diffDays, endOfMonth, fmtDate, fmtDateLong, fmtDateTime, relDay,
            money, toNumber, norm, esc, title, phone, phones, phoneDisplay, waLink, smsLink, telLink, uid, hash, loadScript };
 })();

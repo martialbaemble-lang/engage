@@ -219,3 +219,17 @@ details.opts { margin-top: 12px; background: #fff; border-radius: 12px; padding:
 .bar em { font-style: normal; font-size: 11px; color: var(--ink); font-weight: 600; min-height: 14px; }
 .bar small { position: absolute; bottom: -18px; font-size: 10px; color: var(--muted); }
 .res .bars { margin-bottom: 22px; }
+
+/* v1.6 — volet, rapport détaillé, modification */
+.seg { display: flex; background: #EEF1F0; border-radius: 12px; padding: 3px; gap: 3px; margin: 0 0 10px; }
+.seg button { flex: 1; border: 0; background: transparent; border-radius: 9px; padding: 8px 4px; font-size: 14px; font-weight: 700; color: var(--muted); }
+.seg button.on { background: #fff; color: var(--primary); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.volet-info { margin-top: -4px; }
+.tag-btn { border: 0; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.tranche.mod { grid-template-columns: 28px 1fr 1fr; }
+.tranche.mod .check.mini { grid-column: 2; margin: 0; font-size: 13px; }
+.tranche.mod .btn.icon.mini { grid-column: 3; justify-self: end; padding: 4px 10px; min-height: 0; }
+.tranche.mod small { grid-column: 2 / span 2; }
+.tranche.mod.paye { opacity: .75; }
+.tbl tr.total td { font-weight: 700; border-top: 2px solid var(--line); }
+.msg-preview { white-space: pre-wrap; }

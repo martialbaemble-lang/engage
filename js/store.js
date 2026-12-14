@@ -24,7 +24,9 @@ const DEFAULT_CONFIG = {
     jourj:
       "Bonjour {nom}, c'est aujourd'hui ({date}) la date de votre engagement de {montant} (contrat {contrat}). Sans règlement aujourd'hui, la coupure interviendra dans les heures qui suivent.",
     retard:
-      "Bonjour {nom}, votre engagement de {montant} du {date} (contrat {contrat}) n'a pas été honoré. Votre dossier est transmis pour coupure. Régularisez au plus vite à {agence}."
+      "Bonjour {nom}, votre engagement de {montant} du {date} (contrat {contrat}) n'a pas été honoré. Votre dossier est transmis pour coupure. Régularisez au plus vite à {agence}.",
+    reste:
+      "Bonjour {nom}, merci : votre engagement sur le contrat {contrat} est respecté. Il reste {reste} de factures antérieures à régler. Merci de passer à {agence} pour les solder et éviter la coupure."
   }
 };
 
@@ -56,6 +58,8 @@ class Store {
     this.engagements = [];     // tous les engagements
     this.drafts = [];          // engagements « à compléter » (numéro noté pendant la file d'attente)
     this.config = structuredClone(DEFAULT_CONFIG);
+    this.referenceMeta = null; // base de référence : description (active ou non) et historique
+    this.reference = null;     // base de référence active : { ...meta, rows } ou null
     this._listeners = {};
   }
   get mode() { return "abstract"; }
@@ -74,6 +78,18 @@ class Store {
   }
   mergeConfig(cfg) {
     this.config = { ...DEFAULT_CONFIG, ...(cfg || {}), templates: { ...DEFAULT_CONFIG.templates, ...((cfg || {}).templates || {}) } };
+  }
+  /** Nouvelle base de référence active ; l'ancienne passe dans l'historique. */
+  static metaReference(ancien, meta, user) {
+    const historique = (ancien && ancien.historique) || [];
+    const precedent = ancien && ancien.actif ? [{ le: ancien.le, par: ancien.par, fichier: ancien.fichier, count: ancien.count, montant: ancien.montant, finLe: new Date().toISOString() }] : [];
+    return { ...meta, actif: true, le: new Date().toISOString(), par: user ? user.nom : "", version: U.uid(),
+             historique: [...precedent, ...historique].slice(0, 20) };
+  }
+  static metaReferenceOff(ancien, user) {
+    if (!ancien || !ancien.actif) return ancien || null;
+    const fin = { le: ancien.le, par: ancien.par, fichier: ancien.fichier, count: ancien.count, montant: ancien.montant, finLe: new Date().toISOString(), finPar: user ? user.nom : "" };
+    return { actif: false, desactiveLe: fin.finLe, desactivePar: fin.finPar, historique: [fin, ...(ancien.historique || [])].slice(0, 20) };
   }
   // Méthodes à redéfinir dans les classes filles
   async init() {}
@@ -99,7 +115,7 @@ class LocalStore extends Store {
     window.addEventListener("storage", (e) => {
       if (!e.key || !e.key.startsWith("engage_")) return;
       this._loadAll();
-      this.emit("engagements"); this.emit("clients"); this.emit("config"); this.emit("drafts");
+      this.emit("engagements"); this.emit("clients"); this.emit("config"); this.emit("drafts"); this.emit("reference");
     });
   }
   _loadAll() {
@@ -108,6 +124,9 @@ class LocalStore extends Store {
     this.engagements = this._get("engagements", []);
     this.drafts = this._get("drafts", []);
     this.mergeConfig(this._get("config", null));
+    this.referenceMeta = this._get("referenceMeta", null);
+    const rows = this.referenceMeta && this.referenceMeta.actif ? this._get("referenceRows", null) : null;
+    this.reference = rows ? { ...this.referenceMeta, rows } : null;
   }
   _agents() { return this._get("agents", []); }
 
@@ -190,6 +209,18 @@ class LocalStore extends Store {
     a.pin = U.hash(newPin); this._set("agents", agents);
   }
   async saveConfig(cfg) { this._set("config", cfg); this.mergeConfig(cfg); this.emit("config"); }
+  async activerReference(meta, rows) {
+    const m = Store.metaReference(this.referenceMeta, meta, this.user);
+    this._set("referenceRows", rows); this._set("referenceMeta", m);
+    this.referenceMeta = m; this.reference = { ...m, rows };
+    this.emit("reference");
+  }
+  async desactiverReference() {
+    const m = Store.metaReferenceOff(this.referenceMeta, this.user);
+    this._set("referenceMeta", m); localStorage.removeItem("engage_referenceRows");
+    this.referenceMeta = m; this.reference = null;
+    this.emit("reference");
+  }
   async addImport(log) { const l = this._get("imports", []); l.unshift(log); this._set("imports", l.slice(0, 60)); }
   async listImports() { return this._get("imports", []); }
   async resetDemo() {
@@ -303,6 +334,18 @@ class FirebaseStore extends Store {
         this.mergeConfig(ds.exists ? ds.data() : null);
         this.emit("config");
       }),
+      this.db.collection("reference").doc("meta").onSnapshot(async (ds) => {
+        const meta = ds.exists ? ds.data() : null;
+        this.referenceMeta = meta;
+        if (!meta || !meta.actif) { this.reference = null; this.emit("reference"); return; }
+        if (this.reference && this.reference.version === meta.version) return;
+        try {
+          const parts = await Promise.all(Array.from({ length: meta.parts || 0 }, (_, i) => this.db.collection("reference").doc("part_" + i).get()));
+          const rows = parts.flatMap((p) => (p.exists ? JSON.parse(p.data().rows) : []));
+          this.reference = { ...meta, rows };
+        } catch (err) { this.reference = null; this.emit("error", err); }
+        this.emit("reference");
+      }, () => {}),
       this.db.collection("acompleter").onSnapshot((qs) => {
         this.drafts = qs.docs.map((d) => ({ ...d.data(), id: d.id }));
         this.emit("drafts");
@@ -398,6 +441,28 @@ class FirebaseStore extends Store {
     await u.updatePassword(this.secret(newPin));
   }
   async saveConfig(cfg) { await this.db.collection("config").doc("app").set(cfg); }
+  /** Base de référence : les blocs d'abord, puis la description (qui la rend active pour tous). */
+  async activerReference(meta, rows) {
+    const parts = []; let cur = [], taille = 0;
+    for (const r of rows) {
+      const t = JSON.stringify(r).length + 1;
+      if (cur.length && taille + t > 700000) { parts.push(cur); cur = []; taille = 0; }
+      cur.push(r); taille += t;
+    }
+    if (cur.length) parts.push(cur);
+    const col = this.db.collection("reference");
+    for (let i = 0; i < parts.length; i++) await col.doc("part_" + i).set({ rows: JSON.stringify(parts[i]) });
+    const m = { ...Store.metaReference(this.referenceMeta, meta, this.user), parts: parts.length };
+    await col.doc("meta").set(JSON.parse(JSON.stringify(m)));
+    this.referenceMeta = m; this.reference = { ...m, rows };
+    this.emit("reference");
+  }
+  async desactiverReference() {
+    const m = Store.metaReferenceOff(this.referenceMeta, this.user);
+    if (m) await this.db.collection("reference").doc("meta").set(JSON.parse(JSON.stringify(m)));
+    this.referenceMeta = m; this.reference = null;
+    this.emit("reference");
+  }
   async addImport(log) { await this.db.collection("imports").doc(log.id).set(log); }
   async listImports() {
     const qs = await this.db.collection("imports").orderBy("le", "desc").limit(60).get();

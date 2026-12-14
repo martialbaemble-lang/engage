@@ -8,7 +8,7 @@ const vm = require("vm");
 function chargerApp(racine = path.join(__dirname, "..", "..")) {
   const ctx = vm.createContext({ console, structuredClone, setTimeout, Intl, Date, Math, JSON });
   const code = ["js/util.js", "js/engine.js"].map((f) => fs.readFileSync(path.join(racine, f), "utf8")).join("\n;\n");
-  vm.runInContext(code + "\n;this.__app = { U, STATUT, ImportService, Digest, Resultats, Serie, Stats };", ctx, { filename: "engage-app.js" });
+  vm.runInContext(code + "\n;this.__app = { U, STATUT, ImportService, Digest, Resultats, Serie, Stats, EngagementRules, Messages, DEFAULT_TEMPLATES, Volet, ResteDu, Reference, Rapport };", ctx, { filename: "engage-app.js" });
   return ctx.__app;
 }
 module.exports = { chargerApp };
